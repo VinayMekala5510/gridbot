@@ -16,9 +16,10 @@ const empty = {
   name: "", exchange: "hyperliquid" as ExchangeId, mode: "paper" as BotMode, accountId: "", symbol: "",
   spread: "", targetSpread: "", steps: "5", stepQty: "", mmQty: "", upperLimit: "", lowerLimit: "", entryPrice: "",
   gridModel: "step-grid" as GridModel, totalDistance: "", basketDistance: "",
-  favourSpread: "", favourTargetSpread: "", favourQty: "", unfavourSpread: "", unfavourTargetSpread: "", unfavourQty: "",
+  favourSpread: "", favourTargetSpread: "", favourQty: "", favourStepQty: "",
+  unfavourSpread: "", unfavourTargetSpread: "", unfavourQty: "", unfavourStepQty: "",
 };
-const SIDE_KEYS = ["favourSpread", "favourTargetSpread", "favourQty", "unfavourSpread", "unfavourTargetSpread", "unfavourQty"] as const;
+const SIDE_KEYS = ["favourSpread", "favourTargetSpread", "favourQty", "favourStepQty", "unfavourSpread", "unfavourTargetSpread", "unfavourQty", "unfavourStepQty"] as const;
 
 export function BotParameters({ accounts, activeAccountId, notify, onCreated }: Props) {
   const [form, setForm] = useState(empty);
@@ -90,7 +91,8 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
   const bd = n(form.basketDistance);
   const fSpread = n(form.favourSpread), fTarget = n(form.favourTargetSpread), fQty = n(form.favourQty);
   const uSpread = n(form.unfavourSpread), uTarget = n(form.unfavourTargetSpread), uQty = n(form.unfavourQty);
-  const steps1 = (qty: number) => Math.floor(qty / n(form.stepQty) + 1e-9);
+  const steps1 = (qty: number, step = n(form.stepQty)) => Math.floor(qty / step + 1e-9);
+  const fStep = n(form.favourStepQty), uStep = n(form.unfavourStepQty);
   const maxEntries = steps1(n(form.mmQty));
   const ok = (...xs: number[]) => xs.every(Number.isFinite);
 
@@ -126,7 +128,7 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
         ...form, steps, accountId: form.mode === "live" && account ? account.id : null,
         totalDistance: isBasket ? form.totalDistance : null, basketDistance: isBasket ? form.basketDistance : null,
         // basket-grid uses the Favour/Unfavour settings instead of the single spread/target/qty.
-        spread: isBasket ? null : form.spread, targetSpread: isBasket ? null : form.targetSpread, mmQty: isBasket ? null : form.mmQty,
+        spread: isBasket ? null : form.spread, targetSpread: isBasket ? null : form.targetSpread, mmQty: isBasket ? null : form.mmQty, stepQty: isBasket ? null : form.stepQty,
         ...Object.fromEntries(SIDE_KEYS.map(k => [k, isBasket ? form[k] : null])),
       });
       notify("ok", `Bot "${form.name}" added and started.`);
@@ -209,7 +211,7 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
             <Field label="Steps" info="Grid levels above and below the entry price. Only 3 buy and 3 sell orders rest at a time; when one fills, the next level is placed.">
               <input type="number" min={1} max={100} step={1} value={form.steps} onChange={set("steps")} required />
             </Field>
-            <Num label="Per step qty" info={form.exchange.startsWith("deribit") ? "Order size at each level, in Deribit units: USD for BTC-PERPETUAL (multiples of 10) and ETH-PERPETUAL (multiples of 1); coins for *_USDC perps." : "Order size at each grid level."} value={form.stepQty} onChange={set("stepQty")} />
+            {!isBasket && <Num label="Per step qty" info={form.exchange.startsWith("deribit") ? "Order size at each level, in Deribit units: USD for BTC-PERPETUAL (multiples of 10) and ETH-PERPETUAL (multiples of 1); coins for *_USDC perps." : "Order size at each grid level."} value={form.stepQty} onChange={set("stepQty")} />}
           </div>
         </Card>
 
@@ -219,12 +221,14 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
             <Num label="Favour spread" info="Distance between grid levels on the Favour side." value={form.favourSpread} onChange={set("favourSpread")} />
             <Num label="Favour target spread" info="Profit distance for entries filled on the Favour side." value={form.favourTargetSpread} onChange={set("favourTargetSpread")} />
             <Num label="Favour quantity" info="Qty the Favour side of a basket may hold (filled entries whose target has not filled). When it is full the basket is squared off." value={form.favourQty} onChange={set("favourQty")} />
+            <Num label="Favour per step qty" info="Order size of each entry on the Favour side." value={form.favourStepQty} onChange={set("favourStepQty")} />
           </Card>
           <Card title="Bot Unfavour Side" icon="↘">
             <p className="hint">Reversing the previous basket&apos;s direction. That side of the grid uses these settings, and the basket needs <b>2× basket distance</b>{Number.isFinite(bd) ? ` (${r(bd * 2)})` : ""} to close.</p>
             <Num label="Unfavour spread" info="Distance between grid levels on the Unfavour side." value={form.unfavourSpread} onChange={set("unfavourSpread")} />
             <Num label="Unfavour target spread" info="Profit distance for entries filled on the Unfavour side." value={form.unfavourTargetSpread} onChange={set("unfavourTargetSpread")} />
             <Num label="Unfavour quantity" info="Qty the Unfavour side of a basket may hold. When it is full the basket is squared off." value={form.unfavourQty} onChange={set("unfavourQty")} />
+            <Num label="Unfavour per step qty" info="Order size of each entry on the Unfavour side (e.g. smaller than the Favour side)." value={form.unfavourStepQty} onChange={set("unfavourStepQty")} />
           </Card>
         </>}
 
@@ -252,8 +256,8 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
               <div><dt>Steps that can be in use</dt><dd>{Number.isFinite(maxEntries) ? maxEntries : "—"}</dd></div>
             </>}
             {isBasket && <>
-              <div><dt>Favour basket</dt><dd>{ok(bd, fQty) ? `closes after ${r(bd)} · qty ${r(fQty)} (${steps1(fQty)} steps)` : "—"}</dd></div>
-              <div><dt>Unfavour basket</dt><dd>{ok(bd, uQty) ? `closes after ${r(bd * 2)} · qty ${r(uQty)} (${steps1(uQty)} steps)` : "—"}</dd></div>
+              <div><dt>Favour basket</dt><dd>{ok(bd, fQty) ? `closes after ${r(bd)} · qty ${r(fQty)} (${steps1(fQty, fStep)} × ${r(fStep)})` : "—"}</dd></div>
+              <div><dt>Unfavour basket</dt><dd>{ok(bd, uQty) ? `closes after ${r(bd * 2)} · qty ${r(uQty)} (${steps1(uQty, uStep)} × ${r(uStep)})` : "—"}</dd></div>
               <div><dt>First basket</dt><dd>{ok(entry, bd) ? `Favour both ways: closes at ${r(entry + bd)} or ${r(entry - bd)}` : "—"}</dd></div>
             </>}
             <div><dt>Open at once</dt><dd>{Number.isFinite(steps) ? `${Math.min(3, steps)} buy + ${Math.min(3, steps)} sell` : "—"}</dd></div>

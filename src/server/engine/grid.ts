@@ -1,6 +1,6 @@
 import Decimal from "decimal.js";
 import { randomBytes } from "node:crypto";
-import { STOPPED_STATUSES, basketCount, gridModelOf, hasSides } from "../../shared/types";
+import { STOPPED_STATUSES, basketCount, gridModelOf, hasSides, sideStepQty } from "../../shared/types";
 import type { BasketKind, BasketReason, BasketView, BotStatus, BotView, Direction, EventView, OrderRole, OrderView, Side } from "../../shared/types";
 import { SQUAREOFF_SLIPPAGE } from "../exchanges/types";
 import type { ExchangeAdapter, ExchangeFill } from "../exchanges/types";
@@ -58,6 +58,8 @@ interface Level {
   /** Favour/Unfavour bots: which side's settings this level uses (null otherwise). */
   bucket: BasketKind | null;
   targetSpread: Dec;
+  /** Order size at this level (Favour/Unfavour per step qty, or the shared Per step qty). */
+  stepQty: Dec;
 }
 
 /** A move in `dir` continues `trend` (favour) or reverses it (unfavour). No trend yet → favour. */
@@ -148,10 +150,11 @@ export class GridBot {
         const bucket = hasSides(c) ? kindOfDirection(k > 0 ? "up" : "down", trend) : null;
         const spread = new D(bucket === "favour" ? c.favourSpread! : bucket === "unfavour" ? c.unfavourSpread! : c.spread);
         const targetSpread = new D(bucket === "favour" ? c.favourTargetSpread! : bucket === "unfavour" ? c.unfavourTargetSpread! : c.targetSpread);
+        const stepQty = await adapter.roundQty(c.symbol, new D(bucket ? sideStepQty(c, bucket) : c.stepQty));
         const raw = entry.plus(spread.times(k));
         if (raw.lte(0)) continue;
         const price = await adapter.roundPrice(c.symbol, raw, side);
-        if (price.gt(lower) && price.lt(upper)) levels.push({ k, side, price, bucket, targetSpread });
+        if (price.gt(lower) && price.lt(upper)) levels.push({ k, side, price, bucket, targetSpread, stepQty });
       }
     }
     return levels;
@@ -416,11 +419,17 @@ export class GridBot {
     return new D(kindOfDirection(level > 0 ? "up" : "down", this.basket?.trend ?? null) === "favour" ? c.favourSpread! : c.unfavourSpread!);
   }
 
+  /** Order size on the side of `level` (Favour or Unfavour per step qty for Favour/Unfavour bots). */
+  private stepOf(level: number): Dec {
+    const c = this.rec.config;
+    if (!this.sided) return new D(c.stepQty);
+    return new D(sideStepQty(c, kindOfDirection(level > 0 ? "up" : "down", this.basket?.trend ?? null)));
+  }
+
   /** All steps in use (on either side, for Favour/Unfavour bots): less than one step of room left. */
   private capReached(): boolean {
-    const step = new D(this.rec.config.stepQty);
-    if (!this.sided) return this.capQty().minus(this.openExposure()).lt(step);
-    return this.roomFor(1).lt(step) || this.roomFor(-1).lt(step);
+    if (!this.sided) return this.capQty().minus(this.openExposure()).lt(this.rec.config.stepQty);
+    return this.roomFor(1).lt(this.stepOf(1)) || this.roomFor(-1).lt(this.stepOf(-1));
   }
 
   private capMessage(): string {
@@ -481,7 +490,7 @@ export class GridBot {
     for (const side of ["buy", "sell"] as const) {
       const sideLevel = side === "sell" ? 1 : -1;
       const halfSpread = this.spreadOf(sideLevel).div(2);
-      const canRefill = this.roomFor(sideLevel).gte(this.rec.config.stepQty);
+      const canRefill = this.roomFor(sideLevel).gte(this.stepOf(sideLevel));
       const entries = [...this.orders.values()]
         .filter(o => o.role === "entry" && o.side === side && o.status === "open" && o.exchangeOrderId)
         .sort((a, b) => dist(a.price).cmp(dist(b.price)));
@@ -537,7 +546,6 @@ export class GridBot {
     // filled entry volume still has room for at least one more step; the bot halts
     // once filled volume reaches Market making qty (simultaneous fills may overshoot
     // by up to the open entries).
-    const stepQty = await this.adapter.roundQty(this.symbol, new D(this.rec.config.stepQty));
     // Only a window of levels rests at once: at most MAX_OPEN_PER_SIDE buy entries and as
     // many sell entries. When one fills, the next free level on that side is placed.
     const openPerSide = { buy: 0, sell: 0 };
@@ -547,9 +555,9 @@ export class GridBot {
       .sort((a, b) => a.price.minus(price).abs().cmp(b.price.minus(price).abs()));
     for (const level of candidates) {
       if (this.isStopped || this.isFrozen()) break;
-      if (this.roomFor(level.k).lt(stepQty)) continue; // that side (or the whole grid) is full
+      if (this.roomFor(level.k).lt(level.stepQty)) continue; // that side (or the whole grid) is full
       if (openPerSide[level.side] >= this.maxOpenPerSide) continue;
-      const ok = await this.placeOrder({ level: level.k, side: level.side, role: "entry", price: level.price, qty: stepQty });
+      const ok = await this.placeOrder({ level: level.k, side: level.side, role: "entry", price: level.price, qty: level.stepQty });
       if (!ok) break;
       openPerSide[level.side]++;
     }

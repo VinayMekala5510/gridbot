@@ -111,6 +111,14 @@ export interface BotConfig {
   unfavourSpread?: string | null;
   unfavourTargetSpread?: string | null;
   unfavourQty?: string | null;
+  /** Order size on each side (Favour/Unfavour bots created before these existed use stepQty). */
+  favourStepQty?: string | null;
+  unfavourStepQty?: string | null;
+}
+
+/** Order size on a side of a Favour/Unfavour bot (falls back to the shared Per step qty). */
+export function sideStepQty(c: BotConfig, kind: BasketKind): string {
+  return (kind === "favour" ? c.favourStepQty : c.unfavourStepQty) || c.stepQty;
 }
 
 /** True for basket-grid bots that use separate Favour/Unfavour side settings. */

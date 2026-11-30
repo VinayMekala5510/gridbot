@@ -231,18 +231,21 @@ export class BotManager {
     if (this.frozen) throw new UserError("Master kill switch is in progress");
     const config: BotConfig = { ...input, name: input.name.trim(), symbol: input.symbol.trim().toUpperCase() };
     config.gridModel = gridModelOf(config);
-    const SIDE_FIELDS = ["favourSpread", "favourTargetSpread", "favourQty", "unfavourSpread", "unfavourTargetSpread", "unfavourQty"] as const;
+    const SIDE_FIELDS = ["favourSpread", "favourTargetSpread", "favourQty", "favourStepQty",
+      "unfavourSpread", "unfavourTargetSpread", "unfavourQty", "unfavourStepQty"] as const;
     if (config.gridModel === "step-grid") {
       config.totalDistance = null; config.basketDistance = null;
       for (const k of SIDE_FIELDS) config[k] = null;
     } else if (SIDE_FIELDS.some(k => config[k])) {
-      // Favour/Unfavour basket-grid: the single spread/target/qty fields are not used; they mirror the
-      // Favour settings (and Favour + Unfavour qty) so every stored bot keeps a complete config.
+      // Favour/Unfavour basket-grid: the single spread/target/qty/step fields are not used; they mirror
+      // the Favour settings (and Favour + Unfavour qty) so every stored bot keeps a complete config.
       const labels = { favourSpread: "Favour spread", favourTargetSpread: "Favour target spread", favourQty: "Favour quantity",
-        unfavourSpread: "Unfavour spread", unfavourTargetSpread: "Unfavour target spread", unfavourQty: "Unfavour quantity" };
+        favourStepQty: "Favour per step qty", unfavourSpread: "Unfavour spread", unfavourTargetSpread: "Unfavour target spread",
+        unfavourQty: "Unfavour quantity", unfavourStepQty: "Unfavour per step qty" };
       for (const k of SIDE_FIELDS) if (!config[k]) throw new UserError(`${labels[k]} is required`);
       config.spread = config.favourSpread!;
       config.targetSpread = config.favourTargetSpread!;
+      config.stepQty = config.favourStepQty!;
       config.mmQty = new Decimal(config.favourQty!).plus(config.unfavourQty!).toFixed();
     }
     validateNumbers(config);
@@ -285,7 +288,11 @@ export class BotManager {
     const lowest = levels.reduce((min, l) => (l.price.lt(min) ? l.price : min), levels[0].price);
     const lowestTarget = lowest.minus(config.targetSpread);
     try {
-      await adapter.validateOrder(config.symbol, lowestTarget.gt(0) ? Decimal.min(lowest, lowestTarget) : lowest, new Decimal(config.stepQty));
+      // Every order size the bot will use must be valid on the venue (min size, decimals, min value).
+      const sizes = hasSides(config) ? [config.favourStepQty!, config.unfavourStepQty!] : [config.stepQty];
+      for (const size of sizes) {
+        await adapter.validateOrder(config.symbol, lowestTarget.gt(0) ? Decimal.min(lowest, lowestTarget) : lowest, new Decimal(size));
+      }
     } catch (err) {
       throw new UserError(message(err));
     }
@@ -458,8 +465,9 @@ function validateNumbers(c: BotConfig) {
       for (const [label, t] of [["Favour target spread", ft], ["Unfavour target spread", ut]] as const) {
         if (t.gte(range)) throw new UserError(`${label} ${t.toFixed()} is wider than the whole price range ${lower.toFixed()}–${upper.toFixed()}`);
       }
-      for (const [label, q] of [["Favour quantity", fq], ["Unfavour quantity", uq]] as const) {
-        if (q.lt(stepQty)) throw new UserError(`${label} ${q.toFixed()} must be at least one per-step quantity ${stepQty.toFixed()}`);
+      const fStep = num("Favour per step qty", c.favourStepQty || c.stepQty), uStep = num("Unfavour per step qty", c.unfavourStepQty || c.stepQty);
+      for (const [label, q, stepLabel, step] of [["Favour quantity", fq, "Favour per step qty", fStep], ["Unfavour quantity", uq, "Unfavour per step qty", uStep]] as const) {
+        if (q.lt(step)) throw new UserError(`${label} ${q.toFixed()} must be at least one ${stepLabel} (${step.toFixed()})`);
       }
     } else {
       if (!spread.lt(basket)) throw new UserError(`Basket distance ${basket.toFixed()} must be larger than the spread ${spread.toFixed()}, or no grid level fits inside a basket`);

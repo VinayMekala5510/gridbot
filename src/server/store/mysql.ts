@@ -156,6 +156,8 @@ const ADDED_COLUMNS: { table: string; column: string; ddl: string }[] = [
   { table: "bots", column: "unfavour_spread", ddl: "DECIMAL(38,18) NULL" },
   { table: "bots", column: "unfavour_target_spread", ddl: "DECIMAL(38,18) NULL" },
   { table: "bots", column: "unfavour_qty", ddl: "DECIMAL(38,18) NULL" },
+  { table: "bots", column: "favour_step_qty", ddl: "DECIMAL(38,18) NULL" },
+  { table: "bots", column: "unfavour_step_qty", ddl: "DECIMAL(38,18) NULL" },
   { table: "baskets", column: "trend", ddl: "VARCHAR(4) NULL" },
   { table: "baskets", column: "kind", ddl: "VARCHAR(10) NULL" },
 ];
@@ -178,6 +180,7 @@ function botFromRow(r: Row): BotRecord {
     totalDistance: decOrNull(r.total_distance), basketDistance: decOrNull(r.basket_distance),
     favourSpread: decOrNull(r.favour_spread), favourTargetSpread: decOrNull(r.favour_target_spread), favourQty: decOrNull(r.favour_qty),
     unfavourSpread: decOrNull(r.unfavour_spread), unfavourTargetSpread: decOrNull(r.unfavour_target_spread), unfavourQty: decOrNull(r.unfavour_qty),
+    favourStepQty: decOrNull(r.favour_step_qty), unfavourStepQty: decOrNull(r.unfavour_step_qty),
   };
   return {
     id: Number(r.id), config, status: r.status as BotStatus,
@@ -307,13 +310,13 @@ export class MysqlStore implements Store {
       `INSERT INTO bots (name, exchange, mode, account_id, symbol, spread, target_spread, steps, step_qty, mm_qty,
         upper_limit, lower_limit, entry_price, grid_model, total_distance, basket_distance,
         favour_spread, favour_target_spread, favour_qty, unfavour_spread, unfavour_target_spread, unfavour_qty,
-        status, fill_cursor, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        favour_step_qty, unfavour_step_qty, status, fill_cursor, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [c.name, c.exchange, c.mode, c.accountId, c.symbol, c.spread, c.targetSpread, c.steps, c.stepQty, c.mmQty,
         c.upperLimit, c.lowerLimit, c.entryPrice, c.gridModel ?? "step-grid", c.totalDistance ?? null, c.basketDistance ?? null,
         c.favourSpread ?? null, c.favourTargetSpread ?? null, c.favourQty ?? null,
         c.unfavourSpread ?? null, c.unfavourTargetSpread ?? null, c.unfavourQty ?? null,
-        status, now, new Date(now)]);
+        c.favourStepQty ?? null, c.unfavourStepQty ?? null, status, now, new Date(now)]);
     const [rows] = await this.pool.execute<Row[]>("SELECT * FROM bots WHERE id = ?", [res.insertId]);
     return botFromRow(rows[0]);
   }

@@ -84,7 +84,7 @@ export function BotCard({ bot, now, notify, onRemoved }: { bot: BotView; now: nu
             <div><dt>Target spread</dt><dd>{fmt(c.targetSpread)}</dd></div>
           </>}
           <div><dt>Steps</dt><dd>{c.steps} <small>({bot.activeLevels} levels inside limits)</small></dd></div>
-          <div><dt>Per step qty</dt><dd>{fmt(c.stepQty)}</dd></div>
+          {!sides && <div><dt>Per step qty</dt><dd>{fmt(c.stepQty)}</dd></div>}
           {!sides && <div><dt>Market making qty</dt><dd>{fmt(c.mmQty)}</dd></div>}
           <div><dt>Upper limit</dt><dd>{fmt(c.upperLimit)}</dd></div>
           <div><dt>Lower limit</dt><dd>{fmt(c.lowerLimit)}</dd></div>
@@ -97,9 +97,11 @@ export function BotCard({ bot, now, notify, onRemoved }: { bot: BotView; now: nu
             <div><dt>Favour spread</dt><dd>{fmt(c.favourSpread)}</dd></div>
             <div><dt>Favour target spread</dt><dd>{fmt(c.favourTargetSpread)}</dd></div>
             <div><dt>Favour quantity</dt><dd>{fmt(c.favourQty)}</dd></div>
+            <div><dt>Favour per step qty</dt><dd>{fmt(c.favourStepQty || c.stepQty)}</dd></div>
             <div><dt>Unfavour spread</dt><dd>{fmt(c.unfavourSpread)}</dd></div>
             <div><dt>Unfavour target spread</dt><dd>{fmt(c.unfavourTargetSpread)}</dd></div>
             <div><dt>Unfavour quantity</dt><dd>{fmt(c.unfavourQty)}</dd></div>
+            <div><dt>Unfavour per step qty</dt><dd>{fmt(c.unfavourStepQty || c.stepQty)}</dd></div>
           </>}
           <div><dt>Open at once</dt><dd>3 buy + 3 sell</dd></div>
           <div><dt>Created</dt><dd>{new Date(bot.createdAt).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}</dd></div>

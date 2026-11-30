@@ -15,6 +15,7 @@ const base: BotConfig = {
   gridModel: "basket-grid", totalDistance: "20", basketDistance: "2",
   favourSpread: "0.5", favourTargetSpread: "0.4", favourQty: "4",
   unfavourSpread: "1", unfavourTargetSpread: "0.8", unfavourQty: "5",
+  favourStepQty: "1", unfavourStepQty: "1",
 };
 
 async function setup(overrides: Partial<BotConfig> = {}, store = new MemoryStore()) {
@@ -116,13 +117,55 @@ test("Favour/Unfavour settings are checked before the bot starts", async () => {
     await assert.rejects(manager.createBot({ ...input, name: "a", unfavourQty: null }), /Unfavour quantity is required/u);
     await assert.rejects(manager.createBot({ ...input, name: "b", favourSpread: "2" }), /Favour spread 2 must be smaller than the basket distance 2/u);
     await assert.rejects(manager.createBot({ ...input, name: "c", unfavourSpread: "4" }), /Unfavour spread 4 must be smaller than 2 × basket distance \(4\)/u);
-    await assert.rejects(manager.createBot({ ...input, name: "d", favourQty: "0.5" }), /Favour quantity 0.5 must be at least one per-step quantity 1/u);
+    await assert.rejects(manager.createBot({ ...input, name: "d", favourQty: "0.5" }), /Favour quantity 0.5 must be at least one Favour per step qty \(1\)/u);
     const id = await manager.createBot({ ...input, name: "ok" });
     const v = (await manager.snapshot()).bots.find(b => b.id === id)!;
     assert.equal(v.config.spread, "0.5");   // mirrors the Favour spread
     assert.equal(v.config.mmQty, "9");      // Favour + Unfavour qty
     assert.equal(v.basket?.sides?.upKind, "favour");
     assert.equal(v.basket?.sides?.downKind, "favour"); // first basket: Favour both ways
+    await manager.stopBot(id);
+  } finally {
+    manager.shutdown();
+  }
+});
+
+test("each side places its own order size: Favour 1, Unfavour 0.5", async () => {
+  const { at, open, bot } = await setup({ unfavourStepQty: "0.5" });
+  await at(100);
+  // First basket is Favour both ways → every entry is 1.
+  assert.deepEqual([...new Set(open().filter(o => o.role === "entry").map(o => o.qty))], ["1"]);
+  await at(102); // basket 2: trend up → up side Favour (1), down side Unfavour (0.5)
+  const sizes = Object.fromEntries(["buy", "sell"].map(s => [s, [...new Set(open().filter(o => o.role === "entry" && o.side === s).map(o => o.qty))]]));
+  assert.deepEqual(sizes, { sell: ["1"], buy: ["0.5"] });
+  await at(101); // an Unfavour buy fills → its target has the same 0.5 size
+  const target = open().find(o => o.role === "target")!;
+  assert.equal(target.qty, "0.5");
+  assert.equal(bot.view().basket?.sides?.downExposure, "0.5");
+});
+
+test("Unfavour qty counts in Unfavour steps: qty 1 with 0.5 steps is full after two fills", async () => {
+  const { at, baskets } = await setup({ unfavourStepQty: "0.5", unfavourQty: "1" });
+  await at(100, 102);
+  await at(101);       // one Unfavour buy (0.5): room for one more
+  assert.equal(baskets()[1].status, "open");
+  await at(100);       // second Unfavour buy → 1 = Unfavour qty → full
+  assert.equal(baskets()[1].reason, "qty_full");
+  assert.equal(baskets()[1].squareoffQty, "1");
+});
+
+test("an Unfavour quantity of 0.5 is accepted when the Unfavour per step qty is 0.5", async () => {
+  const store = new MemoryStore();
+  const manager = new BotManager(store, { adapterFactory: () => new PaperAdapter(async () => new Decimal(100)) });
+  await manager.init();
+  const input = { ...base, spread: "", targetSpread: "", mmQty: "", stepQty: "" };
+  try {
+    await assert.rejects(manager.createBot({ ...input, name: "x", unfavourQty: "0.5" }), /Unfavour quantity 0.5 must be at least one Unfavour per step qty \(1\)/u);
+    await assert.rejects(manager.createBot({ ...input, name: "y", favourStepQty: null }), /Favour per step qty is required/u);
+    const id = await manager.createBot({ ...input, name: "ok", unfavourQty: "0.5", unfavourStepQty: "0.5" });
+    const v = (await manager.snapshot()).bots.find(b => b.id === id)!;
+    assert.equal(v.config.stepQty, "1"); // mirrors the Favour per step qty
+    assert.equal(v.config.unfavourStepQty, "0.5");
     await manager.stopBot(id);
   } finally {
     manager.shutdown();

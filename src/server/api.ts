@@ -40,7 +40,7 @@ const botSchema = z.object({
   spread: optionalPrice.transform(v => v ?? ""), // basket-grid: filled from the Favour settings
   targetSpread: optionalPrice.transform(v => v ?? ""),
   steps: z.number().int().min(1).max(100),
-  stepQty: decimal,
+  stepQty: optionalPrice.transform(v => v ?? ""), // basket-grid: filled from Favour per step qty
   mmQty: optionalPrice.transform(v => v ?? ""),
   upperLimit: decimal,
   lowerLimit: decimal,
@@ -54,6 +54,8 @@ const botSchema = z.object({
   unfavourSpread: optionalPrice,
   unfavourTargetSpread: optionalPrice,
   unfavourQty: optionalPrice,
+  favourStepQty: optionalPrice,
+  unfavourStepQty: optionalPrice,
 });
 
 function send(res: ServerResponse, status: number, body: unknown) {
