@@ -7,14 +7,15 @@ import { PaperAdapter } from "../src/server/exchanges/paper";
 import { MemoryStore } from "../src/server/store/memory";
 import type { BotConfig } from "../src/shared/types";
 
-// Entry 100, basket distance 2 (Unfavour 4). Favour: spread 0.5, target 0.4, qty 4. Unfavour: spread 1, target 0.8, qty 5.
+// Entry 100, basket distance 2 (Unfavour 4), 4 steps. Favour: spread 0.5, target 0.4, Qty 1 (limit 4 × 1 = 4).
+// Unfavour: spread 1, target 0.8, Qty 1 (limit 4 × 1 = 4).
 const base: BotConfig = {
   name: "fav", exchange: "hyperliquid", mode: "paper", accountId: null, symbol: "BTC",
-  spread: "0.5", targetSpread: "0.4", steps: 3, stepQty: "1", mmQty: "9",
+  spread: "0.5", targetSpread: "0.4", steps: 4, stepQty: "1", mmQty: "8",
   upperLimit: "130", lowerLimit: "70", entryPrice: "100",
   gridModel: "basket-grid", totalDistance: "20", basketDistance: "2",
-  favourSpread: "0.5", favourTargetSpread: "0.4", favourQty: "4",
-  unfavourSpread: "1", unfavourTargetSpread: "0.8", unfavourQty: "5",
+  favourSpread: "0.5", favourTargetSpread: "0.4",
+  unfavourSpread: "1", unfavourTargetSpread: "0.8",
   favourStepQty: "1", unfavourStepQty: "1",
 };
 
@@ -84,9 +85,9 @@ test("a reversal that turns back inside the 2× basket closes as Favour when it 
 });
 
 test("each side has its own qty limit: the Unfavour side full squares the basket off", async () => {
-  const { at, baskets, bot } = await setup({ unfavourQty: "2" });
-  await at(100, 102);  // basket 2: trend up, down side is Unfavour with qty 2
-  await at(100);       // Unfavour buys at 101 and 100 fill → 2 = Unfavour qty → full (only −2 of the −4 needed)
+  const { at, baskets, bot } = await setup({ steps: 2 });
+  await at(100, 102);  // basket 2: trend up, down side is Unfavour with limit 2 steps × 1 = 2
+  await at(100);       // Unfavour buys at 101 and 100 fill → 2 = Unfavour limit → full (only −2 of the −4 needed)
   const b2 = baskets()[1];
   assert.equal(b2.status, "closed");
   assert.equal(b2.reason, "qty_full");
@@ -114,14 +115,14 @@ test("Favour/Unfavour settings are checked before the bot starts", async () => {
   await manager.init();
   const input = { ...base, spread: "", targetSpread: "", mmQty: "" };
   try {
-    await assert.rejects(manager.createBot({ ...input, name: "a", unfavourQty: null }), /Unfavour quantity is required/u);
+    await assert.rejects(manager.createBot({ ...input, name: "a", unfavourStepQty: null }), /Unfavour Per Step Qty is required/u);
+    await assert.rejects(manager.createBot({ ...input, name: "a2", favourStepQty: "0" }), /Favour Per Step Qty must be greater than 0/u);
     await assert.rejects(manager.createBot({ ...input, name: "b", favourSpread: "2" }), /Favour spread 2 must be smaller than the basket distance 2/u);
     await assert.rejects(manager.createBot({ ...input, name: "c", unfavourSpread: "4" }), /Unfavour spread 4 must be smaller than 2 × basket distance \(4\)/u);
-    await assert.rejects(manager.createBot({ ...input, name: "d", favourQty: "0.5" }), /Favour quantity 0.5 must be at least one Favour per step qty \(1\)/u);
     const id = await manager.createBot({ ...input, name: "ok" });
     const v = (await manager.snapshot()).bots.find(b => b.id === id)!;
     assert.equal(v.config.spread, "0.5");   // mirrors the Favour spread
-    assert.equal(v.config.mmQty, "9");      // Favour + Unfavour qty
+    assert.equal(v.config.mmQty, "8");      // Favour limit 4 + Unfavour limit 4
     assert.equal(v.basket?.sides?.upKind, "favour");
     assert.equal(v.basket?.sides?.downKind, "favour"); // first basket: Favour both ways
     await manager.stopBot(id);
@@ -144,28 +145,33 @@ test("each side places its own order size: Favour 1, Unfavour 0.5", async () => 
   assert.equal(bot.view().basket?.sides?.downExposure, "0.5");
 });
 
-test("Unfavour qty counts in Unfavour steps: qty 1 with 0.5 steps is full after two fills", async () => {
-  const { at, baskets } = await setup({ unfavourStepQty: "0.5", unfavourQty: "1" });
+test("Unfavour limit = Steps × Unfavour Per Step Qty: 2 steps × 0.5 is full after two fills", async () => {
+  const { at, baskets } = await setup({ steps: 2, unfavourStepQty: "0.5" });
   await at(100, 102);
   await at(101);       // one Unfavour buy (0.5): room for one more
   assert.equal(baskets()[1].status, "open");
-  await at(100);       // second Unfavour buy → 1 = Unfavour qty → full
+  await at(100);       // second Unfavour buy → 1 = Unfavour limit → full
   assert.equal(baskets()[1].reason, "qty_full");
   assert.equal(baskets()[1].squareoffQty, "1");
 });
 
-test("an Unfavour quantity of 0.5 is accepted when the Unfavour per step qty is 0.5", async () => {
+test("basket limits are worked out as Steps × each side's Qty", async () => {
   const store = new MemoryStore();
   const manager = new BotManager(store, { adapterFactory: () => new PaperAdapter(async () => new Decimal(100)) });
   await manager.init();
   const input = { ...base, spread: "", targetSpread: "", mmQty: "", stepQty: "" };
   try {
-    await assert.rejects(manager.createBot({ ...input, name: "x", unfavourQty: "0.5" }), /Unfavour quantity 0.5 must be at least one Unfavour per step qty \(1\)/u);
-    await assert.rejects(manager.createBot({ ...input, name: "y", favourStepQty: null }), /Favour per step qty is required/u);
-    const id = await manager.createBot({ ...input, name: "ok", unfavourQty: "0.5", unfavourStepQty: "0.5" });
+    await assert.rejects(manager.createBot({ ...input, name: "y", favourStepQty: null }), /Favour Per Step Qty is required/u);
+    // Old max-qty values sent by a stale form are ignored: the limit always comes from the formula.
+    const id = await manager.createBot({ ...input, name: "ok", unfavourStepQty: "0.5", favourQty: "99", unfavourQty: "0.1" });
     const v = (await manager.snapshot()).bots.find(b => b.id === id)!;
-    assert.equal(v.config.stepQty, "1"); // mirrors the Favour per step qty
+    assert.equal(v.config.stepQty, "1"); // mirrors the Favour Per Step Qty
     assert.equal(v.config.unfavourStepQty, "0.5");
+    assert.equal(v.basket?.sides?.favourQty, "4");   // 4 steps × 1
+    assert.equal(v.basket?.sides?.unfavourQty, "2"); // 4 steps × 0.5
+    assert.equal(v.config.favourQty, "4");
+    assert.equal(v.config.unfavourQty, "2");
+    assert.equal(v.config.mmQty, "6");
     await manager.stopBot(id);
   } finally {
     manager.shutdown();

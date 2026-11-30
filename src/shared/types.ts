@@ -121,6 +121,11 @@ export function sideStepQty(c: BotConfig, kind: BasketKind): string {
   return (kind === "favour" ? c.favourStepQty : c.unfavourStepQty) || c.stepQty;
 }
 
+/** Max qty one side of a basket may hold: Steps × that side's Qty (per step order size). */
+export function sideMaxQty(c: BotConfig, kind: BasketKind): string {
+  return String(Number((Number(sideStepQty(c, kind)) * c.steps).toPrecision(12)));
+}
+
 /** True for basket-grid bots that use separate Favour/Unfavour side settings. */
 export function hasSides(c: BotConfig): boolean {
   return gridModelOf(c) === "basket-grid" && !!c.favourSpread && !!c.unfavourSpread;

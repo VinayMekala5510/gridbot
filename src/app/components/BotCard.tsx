@@ -96,12 +96,12 @@ export function BotCard({ bot, now, notify, onRemoved }: { bot: BotView; now: nu
           {sides && <>
             <div><dt>Favour spread</dt><dd>{fmt(c.favourSpread)}</dd></div>
             <div><dt>Favour target spread</dt><dd>{fmt(c.favourTargetSpread)}</dd></div>
-            <div><dt>Favour quantity</dt><dd>{fmt(c.favourQty)}</dd></div>
-            <div><dt>Favour per step qty</dt><dd>{fmt(c.favourStepQty || c.stepQty)}</dd></div>
+            <div><dt>Favour Per Step Qty</dt><dd>{fmt(c.favourStepQty || c.stepQty)}</dd></div>
+            <div><dt>Favour basket limit</dt><dd>{fmt(sides.favourQty)} <small>({c.steps} steps × {fmt(c.favourStepQty || c.stepQty)} Favour Per Step Qty)</small></dd></div>
             <div><dt>Unfavour spread</dt><dd>{fmt(c.unfavourSpread)}</dd></div>
             <div><dt>Unfavour target spread</dt><dd>{fmt(c.unfavourTargetSpread)}</dd></div>
-            <div><dt>Unfavour quantity</dt><dd>{fmt(c.unfavourQty)}</dd></div>
-            <div><dt>Unfavour per step qty</dt><dd>{fmt(c.unfavourStepQty || c.stepQty)}</dd></div>
+            <div><dt>Unfavour Per Step Qty</dt><dd>{fmt(c.unfavourStepQty || c.stepQty)}</dd></div>
+            <div><dt>Unfavour basket limit</dt><dd>{fmt(sides.unfavourQty)} <small>({c.steps} steps × {fmt(c.unfavourStepQty || c.stepQty)} Unfavour Per Step Qty)</small></dd></div>
           </>}
           <div><dt>Open at once</dt><dd>3 buy + 3 sell</dd></div>
           <div><dt>Created</dt><dd>{new Date(bot.createdAt).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}</dd></div>

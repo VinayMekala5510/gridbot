@@ -1,6 +1,6 @@
 import Decimal from "decimal.js";
 import { randomBytes } from "node:crypto";
-import { STOPPED_STATUSES, basketCount, gridModelOf, hasSides, sideStepQty } from "../../shared/types";
+import { STOPPED_STATUSES, basketCount, gridModelOf, hasSides, sideMaxQty, sideStepQty } from "../../shared/types";
 import type { BasketKind, BasketReason, BasketView, BotStatus, BotView, Direction, EventView, OrderRole, OrderView, Side } from "../../shared/types";
 import { SQUAREOFF_SLIPPAGE } from "../exchanges/types";
 import type { ExchangeAdapter, ExchangeFill } from "../exchanges/types";
@@ -399,10 +399,10 @@ export class GridBot {
   /** Favour/Unfavour bots: each side of the grid has its own qty limit. */
   private get sided() { return hasSides(this.rec.config); }
 
-  /** Qty limit of one side: Favour qty in the previous basket's direction, Unfavour qty against it. */
+  /** Qty limit of one side: Steps × Favour Per Step Qty in the previous basket's direction, Steps × Unfavour Per Step Qty against it. */
   private sideQty(dir: Direction): Dec {
     const c = this.rec.config;
-    return new D(kindOfDirection(dir, this.basket?.trend ?? null) === "favour" ? c.favourQty! : c.unfavourQty!);
+    return new D(sideMaxQty(c, kindOfDirection(dir, this.basket?.trend ?? null)));
   }
 
   /** Room left for new filled entries on the side of `level` (whole grid for other bots). */
@@ -899,7 +899,7 @@ export class GridBot {
       : moved > 0 ? "up" : moved < 0 ? "down" : b.trend;
     const kind: BasketKind | null = this.sided ? (dir ? kindOfDirection(dir, b.trend) : "favour") : null;
     const c = this.rec.config;
-    const carryMax = kind ? new D(kind === "favour" ? c.favourQty! : c.unfavourQty!) : this.basketQty();
+    const carryMax = kind ? new D(sideMaxQty(c, kind)) : this.basketQty();
     if (leftover.gt(carryMax)) {
       await this.halt("error", `Basket #${b.index} square-off incomplete: ${side.toUpperCase()} ${leftover.toFixed()} could not be executed ` +
         `within the ${SQUAREOFF_SLIPPAGE * 100}% price cap, more than one basket's qty (${carryMax.toSignificantDigits(12).toFixed()}) to carry forward. Close it on the exchange`);
@@ -1104,7 +1104,7 @@ export class GridBot {
           upClose: new D(this.basket.startPrice).plus(this.closeDistance("up")).toFixed(),
           downClose: new D(this.basket.startPrice).minus(this.closeDistance("down")).toFixed(),
           upKind: kindOfDirection("up", this.basket.trend), downKind: kindOfDirection("down", this.basket.trend),
-          favourQty: this.rec.config.favourQty!, unfavourQty: this.rec.config.unfavourQty!,
+          favourQty: sideMaxQty(this.rec.config, "favour"), unfavourQty: sideMaxQty(this.rec.config, "unfavour"),
           upExposure: this.openExposure("up").toFixed(), downExposure: this.openExposure("down").toFixed(),
         } : null,
       } : null,

@@ -1,6 +1,6 @@
 import Decimal from "decimal.js";
 import { exchangeInfo } from "../../shared/exchanges";
-import { STOPPED_STATUSES, basketCount, gridModelOf, hasSides } from "../../shared/types";
+import { STOPPED_STATUSES, basketCount, gridModelOf, hasSides, sideMaxQty } from "../../shared/types";
 import type { AccountView, BasketView, BotConfig, ExchangeId, RoundtripView, Snapshot, TradeView } from "../../shared/types";
 import { decryptSecret, encryptSecret, maskKey } from "../crypto";
 import { HyperliquidAccount, HyperliquidAdapter, validateAddress, validatePrivateKey, verifyHyperliquidKey } from "../exchanges/hyperliquid";
@@ -231,22 +231,30 @@ export class BotManager {
     if (this.frozen) throw new UserError("Master kill switch is in progress");
     const config: BotConfig = { ...input, name: input.name.trim(), symbol: input.symbol.trim().toUpperCase() };
     config.gridModel = gridModelOf(config);
-    const SIDE_FIELDS = ["favourSpread", "favourTargetSpread", "favourQty", "favourStepQty",
-      "unfavourSpread", "unfavourTargetSpread", "unfavourQty", "unfavourStepQty"] as const;
+    const SIDE_FIELDS = ["favourSpread", "favourTargetSpread", "favourStepQty",
+      "unfavourSpread", "unfavourTargetSpread", "unfavourStepQty"] as const;
     if (config.gridModel === "step-grid") {
       config.totalDistance = null; config.basketDistance = null;
       for (const k of SIDE_FIELDS) config[k] = null;
+      config.favourQty = null; config.unfavourQty = null;
     } else if (SIDE_FIELDS.some(k => config[k])) {
       // Favour/Unfavour basket-grid: the single spread/target/qty/step fields are not used; they mirror
-      // the Favour settings (and Favour + Unfavour qty) so every stored bot keeps a complete config.
-      const labels = { favourSpread: "Favour spread", favourTargetSpread: "Favour target spread", favourQty: "Favour quantity",
-        favourStepQty: "Favour per step qty", unfavourSpread: "Unfavour spread", unfavourTargetSpread: "Unfavour target spread",
-        unfavourQty: "Unfavour quantity", unfavourStepQty: "Unfavour per step qty" };
+      // the Favour settings (and Favour + Unfavour max basket qty) so every stored bot keeps a complete config.
+      const labels = { favourSpread: "Favour spread", favourTargetSpread: "Favour target spread", favourStepQty: "Favour Per Step Qty",
+        unfavourSpread: "Unfavour spread", unfavourTargetSpread: "Unfavour target spread", unfavourStepQty: "Unfavour Per Step Qty" };
       for (const k of SIDE_FIELDS) if (!config[k]) throw new UserError(`${labels[k]} is required`);
       config.spread = config.favourSpread!;
       config.targetSpread = config.favourTargetSpread!;
       config.stepQty = config.favourStepQty!;
-      config.mmQty = new Decimal(config.favourQty!).plus(config.unfavourQty!).toFixed();
+      // Max basket qty per side = Steps × that side's Qty (per step order size); stored for display.
+      for (const k of ["favourStepQty", "unfavourStepQty"] as const) {
+        if (!(Number(config[k]) > 0)) throw new UserError(`${labels[k]} must be greater than 0`);
+      }
+      if (Number.isInteger(config.steps) && config.steps > 0) {
+        config.favourQty = sideMaxQty(config, "favour");
+        config.unfavourQty = sideMaxQty(config, "unfavour");
+        config.mmQty = new Decimal(config.favourQty).plus(config.unfavourQty).toFixed();
+      }
     }
     validateNumbers(config);
     if ([...this.bots.values()].some(b => b.rec.config.name.toLowerCase() === config.name.toLowerCase())) {
@@ -458,17 +466,15 @@ function validateNumbers(c: BotConfig) {
     const basket = num("Basket distance", c.basketDistance ?? "");
     if (basket.gt(total)) throw new UserError("Basket distance must not be larger than the total distance");
     if (hasSides(c)) {
-      const fs = num("Favour spread", c.favourSpread!), ft = num("Favour target spread", c.favourTargetSpread!), fq = num("Favour quantity", c.favourQty!);
-      const us = num("Unfavour spread", c.unfavourSpread!), ut = num("Unfavour target spread", c.unfavourTargetSpread!), uq = num("Unfavour quantity", c.unfavourQty!);
+      const fs = num("Favour spread", c.favourSpread!), ft = num("Favour target spread", c.favourTargetSpread!);
+      const us = num("Unfavour spread", c.unfavourSpread!), ut = num("Unfavour target spread", c.unfavourTargetSpread!);
       if (!fs.lt(basket)) throw new UserError(`Favour spread ${fs.toFixed()} must be smaller than the basket distance ${basket.toFixed()}, or no Favour grid level fits inside a basket`);
       if (!us.lt(basket.times(2))) throw new UserError(`Unfavour spread ${us.toFixed()} must be smaller than 2 × basket distance (${basket.times(2).toFixed()}), or no Unfavour grid level fits inside a basket`);
       for (const [label, t] of [["Favour target spread", ft], ["Unfavour target spread", ut]] as const) {
         if (t.gte(range)) throw new UserError(`${label} ${t.toFixed()} is wider than the whole price range ${lower.toFixed()}–${upper.toFixed()}`);
       }
-      const fStep = num("Favour per step qty", c.favourStepQty || c.stepQty), uStep = num("Unfavour per step qty", c.unfavourStepQty || c.stepQty);
-      for (const [label, q, stepLabel, step] of [["Favour quantity", fq, "Favour per step qty", fStep], ["Unfavour quantity", uq, "Unfavour per step qty", uStep]] as const) {
-        if (q.lt(step)) throw new UserError(`${label} ${q.toFixed()} must be at least one ${stepLabel} (${step.toFixed()})`);
-      }
+      num("Favour Per Step Qty", c.favourStepQty || c.stepQty);
+      num("Unfavour Per Step Qty", c.unfavourStepQty || c.stepQty);
     } else {
       if (!spread.lt(basket)) throw new UserError(`Basket distance ${basket.toFixed()} must be larger than the spread ${spread.toFixed()}, or no grid level fits inside a basket`);
       const n = basketCount(c);
