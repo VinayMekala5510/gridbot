@@ -1,7 +1,7 @@
 import Decimal from "decimal.js";
 import { randomBytes } from "node:crypto";
-import { STOPPED_STATUSES, basketCount, gridModelOf } from "../../shared/types";
-import type { BasketReason, BasketView, BotStatus, BotView, EventView, OrderRole, OrderView, Side } from "../../shared/types";
+import { STOPPED_STATUSES, basketCount, gridModelOf, hasSides } from "../../shared/types";
+import type { BasketKind, BasketReason, BasketView, BotStatus, BotView, Direction, EventView, OrderRole, OrderView, Side } from "../../shared/types";
 import { SQUAREOFF_SLIPPAGE } from "../exchanges/types";
 import type { ExchangeAdapter, ExchangeFill } from "../exchanges/types";
 import type { BasketRecord, BotRecord, FillRecord, OrderRecord, RoundtripRecord, Store } from "../store/types";
@@ -51,7 +51,19 @@ export interface GridBotOptions {
   onStopped?: (bot: GridBot) => void;
 }
 
-interface Level { k: number; side: Side; price: Dec }
+interface Level {
+  k: number;
+  side: Side;
+  price: Dec;
+  /** Favour/Unfavour bots: which side's settings this level uses (null otherwise). */
+  bucket: BasketKind | null;
+  targetSpread: Dec;
+}
+
+/** A move in `dir` continues `trend` (favour) or reverses it (unfavour). No trend yet → favour. */
+export function kindOfDirection(dir: Direction, trend: Direction | null): BasketKind {
+  return trend === null || trend === dir ? "favour" : "unfavour";
+}
 
 /**
  * One independent grid bot instance.
@@ -124,18 +136,22 @@ export class GridBot {
    * Computes the grid levels (rounded to the venue's tick rules) inside the limits, around the
    * bot entry price (step-grid) or the current basket's start price (basket-grid).
    */
-  static async computeLevels(rec: BotRecord, adapter: ExchangeAdapter, anchor?: Dec): Promise<Level[]> {
+  static async computeLevels(rec: BotRecord, adapter: ExchangeAdapter, anchor?: Dec, trend: Direction | null = null): Promise<Level[]> {
     const c = rec.config;
-    const entry = anchor ?? new D(c.entryPrice), spread = new D(c.spread);
+    const entry = anchor ?? new D(c.entryPrice);
     const lower = new D(c.lowerLimit), upper = new D(c.upperLimit);
     const levels: Level[] = [];
     for (let i = 1; i <= c.steps; i++) {
       for (const k of [i, -i]) {
         const side: Side = k > 0 ? "sell" : "buy";
+        // Favour/Unfavour bots: the side in the previous basket's direction uses the Favour settings.
+        const bucket = hasSides(c) ? kindOfDirection(k > 0 ? "up" : "down", trend) : null;
+        const spread = new D(bucket === "favour" ? c.favourSpread! : bucket === "unfavour" ? c.unfavourSpread! : c.spread);
+        const targetSpread = new D(bucket === "favour" ? c.favourTargetSpread! : bucket === "unfavour" ? c.unfavourTargetSpread! : c.targetSpread);
         const raw = entry.plus(spread.times(k));
         if (raw.lte(0)) continue;
         const price = await adapter.roundPrice(c.symbol, raw, side);
-        if (price.gt(lower) && price.lt(upper)) levels.push({ k, side, price });
+        if (price.gt(lower) && price.lt(upper)) levels.push({ k, side, price, bucket, targetSpread });
       }
     }
     return levels;
@@ -149,10 +165,13 @@ export class GridBot {
       if (!this.basket && active) this.basket = await this.openBasket(1, new D(this.rec.config.entryPrice));
       else if (this.basket?.status === "closed" && active) {
         // Restarted right after a square-off: the next basket starts where the last one ended.
-        this.basket = await this.openBasket(this.basket.index + 1, new D(this.basket.endPrice ?? this.rec.config.entryPrice));
+        const last = this.basket;
+        const end = new D(last.endPrice ?? this.rec.config.entryPrice);
+        const moved = end.cmp(last.startPrice);
+        this.basket = await this.openBasket(last.index + 1, end, null, moved > 0 ? "up" : moved < 0 ? "down" : last.trend);
       }
     }
-    this.levels = await GridBot.computeLevels(this.rec, this.adapter, this.basket ? new D(this.basket.startPrice) : undefined);
+    this.levels = await GridBot.computeLevels(this.rec, this.adapter, this.basket ? new D(this.basket.startPrice) : undefined, this.basket?.trend ?? null);
     this.inverse = this.adapter.isInverse ? await this.adapter.isInverse(this.symbol) : false;
     const open = await this.store.listOrders(this.id, ["pending", "open"]);
     for (const o of open) this.orders.set(o.id, o);
@@ -357,12 +376,15 @@ export class GridBot {
    * roundtrip frees its step. Counts partly filled entries, waiting targets (remaining
    * qty) and entries that just filled and are about to get their target.
    */
-  openExposure(): Dec {
+  openExposure(dir?: Direction): Dec {
+    // Levels above the anchor (k > 0, sell entries) are the "up" side, below it the "down" side.
+    const counts = (level: number) => !dir || (dir === "up" ? level > 0 : level < 0);
     let qty = ZERO;
     for (const o of this.orders.values()) {
+      if (!counts(o.level)) continue;
       qty = o.role === "entry" ? qty.plus(o.filledQty) : qty.plus(new D(o.qty).minus(o.filledQty));
     }
-    for (const o of this.awaitingTarget.values()) qty = qty.plus(o.filledQty);
+    for (const o of this.awaitingTarget.values()) if (counts(o.level)) qty = qty.plus(o.filledQty);
     return qty;
   }
 
@@ -371,9 +393,34 @@ export class GridBot {
     return this.isBasket ? this.basketQty() : new D(this.rec.config.mmQty);
   }
 
-  /** All steps in use: less than one step of room left under the ceiling. */
+  /** Favour/Unfavour bots: each side of the grid has its own qty limit. */
+  private get sided() { return hasSides(this.rec.config); }
+
+  /** Qty limit of one side: Favour qty in the previous basket's direction, Unfavour qty against it. */
+  private sideQty(dir: Direction): Dec {
+    const c = this.rec.config;
+    return new D(kindOfDirection(dir, this.basket?.trend ?? null) === "favour" ? c.favourQty! : c.unfavourQty!);
+  }
+
+  /** Room left for new filled entries on the side of `level` (whole grid for other bots). */
+  private roomFor(level: number): Dec {
+    if (!this.sided) return this.capQty().minus(this.openExposure());
+    const dir: Direction = level > 0 ? "up" : "down";
+    return this.sideQty(dir).minus(this.openExposure(dir));
+  }
+
+  /** Grid spread on the side of `level` (Favour or Unfavour spread for Favour/Unfavour bots). */
+  private spreadOf(level: number): Dec {
+    const c = this.rec.config;
+    if (!this.sided) return new D(c.spread);
+    return new D(kindOfDirection(level > 0 ? "up" : "down", this.basket?.trend ?? null) === "favour" ? c.favourSpread! : c.unfavourSpread!);
+  }
+
+  /** All steps in use (on either side, for Favour/Unfavour bots): less than one step of room left. */
   private capReached(): boolean {
-    return this.capQty().minus(this.openExposure()).lt(this.rec.config.stepQty);
+    const step = new D(this.rec.config.stepQty);
+    if (!this.sided) return this.capQty().minus(this.openExposure()).lt(step);
+    return this.roomFor(1).lt(step) || this.roomFor(-1).lt(step);
   }
 
   private capMessage(): string {
@@ -429,11 +476,12 @@ export class GridBot {
   private async trimEntries(price: Dec) {
     const dist = (p: string | Dec) => new D(p).minus(price).abs();
     const busy = new Set([...this.orders.values()].map(o => o.level));
-    const halfSpread = new D(this.rec.config.spread).div(2);
-    const canRefill = this.capQty().minus(this.openExposure()).gte(this.rec.config.stepQty);
     const excess: OrderRecord[] = [];
     let swaps = 0;
     for (const side of ["buy", "sell"] as const) {
+      const sideLevel = side === "sell" ? 1 : -1;
+      const halfSpread = this.spreadOf(sideLevel).div(2);
+      const canRefill = this.roomFor(sideLevel).gte(this.rec.config.stepQty);
       const entries = [...this.orders.values()]
         .filter(o => o.role === "entry" && o.side === side && o.status === "open" && o.exchangeOrderId)
         .sort((a, b) => dist(a.price).cmp(dist(b.price)));
@@ -489,7 +537,6 @@ export class GridBot {
     // filled entry volume still has room for at least one more step; the bot halts
     // once filled volume reaches Market making qty (simultaneous fills may overshoot
     // by up to the open entries).
-    const room = this.capQty().minus(this.openExposure());
     const stepQty = await this.adapter.roundQty(this.symbol, new D(this.rec.config.stepQty));
     // Only a window of levels rests at once: at most MAX_OPEN_PER_SIDE buy entries and as
     // many sell entries. When one fills, the next free level on that side is placed.
@@ -499,7 +546,8 @@ export class GridBot {
       .filter(l => !busy.has(l.k))
       .sort((a, b) => a.price.minus(price).abs().cmp(b.price.minus(price).abs()));
     for (const level of candidates) {
-      if (room.lt(stepQty) || this.isStopped || this.isFrozen()) break;
+      if (this.isStopped || this.isFrozen()) break;
+      if (this.roomFor(level.k).lt(stepQty)) continue; // that side (or the whole grid) is full
       if (openPerSide[level.side] >= this.maxOpenPerSide) continue;
       const ok = await this.placeOrder({ level: level.k, side: level.side, role: "entry", price: level.price, qty: stepQty });
       if (!ok) break;
@@ -513,7 +561,8 @@ export class GridBot {
 
   private async placeTargetInner(entry: OrderRecord) {
     const side: Side = entry.side === "buy" ? "sell" : "buy";
-    const spread = new D(this.rec.config.targetSpread);
+    // Favour/Unfavour bots: the target spread of the side this entry's level is on.
+    const spread = this.levels.find(l => l.k === entry.level)?.targetSpread ?? new D(this.rec.config.targetSpread);
     const raw = side === "sell" ? new D(entry.price).plus(spread) : new D(entry.price).minus(spread);
     if (raw.lte(0)) {
       await this.halt("error", `Target price for L${entry.level} would be ≤ 0`);
@@ -712,14 +761,22 @@ export class GridBot {
     return `${diff.gt(0) ? "UB" : "LB"}${n}`;
   }
 
-  private openBasket(index: number, start: Dec, carry: { side: Side; qty: Dec; price: Dec } | null = null): Promise<BasketRecord> {
+  private openBasket(index: number, start: Dec, carry: { side: Side; qty: Dec; price: Dec } | null = null,
+    trend: Direction | null = null): Promise<BasketRecord> {
     return this.store.createBasket({
       botId: this.id, index, status: "open", startPrice: start.toFixed(), startZone: this.zoneOf(start),
       endPrice: null, endZone: null, reason: null, roundtrips: 0, rtpPnl: "0",
       squareoffSide: null, squareoffQty: "0", squareoffPrice: null, squareoffPnl: "0",
       carryInSide: carry?.side ?? null, carryInQty: carry?.qty.toFixed() ?? "0", carryInPrice: carry?.price.toFixed() ?? null,
+      trend: this.sided ? trend : null, kind: null,
       startedAt: Date.now(), closedAt: null,
     });
+  }
+
+  /** Favour/Unfavour bots: how far the price must move in `dir` to close the current basket (1× or 2×). */
+  private closeDistance(dir: Direction): Dec {
+    const d = new D(this.rec.config.basketDistance ?? Infinity);
+    return kindOfDirection(dir, this.basket?.trend ?? null) === "favour" ? d : d.times(2);
   }
 
   /**
@@ -744,7 +801,18 @@ export class GridBot {
     }
     const d = new D(c.basketDistance ?? Infinity);
     const move = price.minus(b.startPrice);
-    if (move.abs().gte(d)) {
+    if (this.sided) {
+      // Favour/Unfavour: continuing the previous basket's direction closes after 1× basket distance,
+      // reversing it after 2×. If the price jumped further, the extra counts in further 1× steps.
+      const dir: Direction = move.gt(0) ? "up" : "down";
+      const dist = this.closeDistance(dir);
+      if (!move.isZero() && move.abs().gte(dist)) {
+        const extra = move.abs().minus(dist).div(d).floor();
+        const end = new D(b.startPrice).plus(dist.plus(d.times(extra)).times(move.s));
+        await this.squareOff(dir === "up" ? "distance_up" : "distance_down", price, end, true);
+        return;
+      }
+    } else if (move.abs().gte(d)) {
       const end = new D(b.startPrice).plus(d.times(move.abs().div(d).floor()).times(move.s));
       await this.squareOff(move.gt(0) ? "distance_up" : "distance_down", price, end, true);
       return;
@@ -817,7 +885,13 @@ export class GridBot {
     // Whatever is left (IOC partial fills within the 0.2% cap, venue minimum size) is carried into
     // the next basket and closed with it — up to one basket's qty. More than that stops the bot.
     const leftover = target.minus(filled);
-    const carryMax = this.basketQty();
+    // Direction this basket closed in, and (Favour/Unfavour bots) whether that continued the trend.
+    const moved = end.cmp(b.startPrice);
+    const dir: Direction | null = reason === "distance_up" ? "up" : reason === "distance_down" ? "down"
+      : moved > 0 ? "up" : moved < 0 ? "down" : b.trend;
+    const kind: BasketKind | null = this.sided ? (dir ? kindOfDirection(dir, b.trend) : "favour") : null;
+    const c = this.rec.config;
+    const carryMax = kind ? new D(kind === "favour" ? c.favourQty! : c.unfavourQty!) : this.basketQty();
     if (leftover.gt(carryMax)) {
       await this.halt("error", `Basket #${b.index} square-off incomplete: ${side.toUpperCase()} ${leftover.toFixed()} could not be executed ` +
         `within the ${SQUAREOFF_SLIPPAGE * 100}% price cap, more than one basket's qty (${carryMax.toSignificantDigits(12).toFixed()}) to carry forward. Close it on the exchange`);
@@ -837,13 +911,13 @@ export class GridBot {
       status: "closed" as const, endPrice: end.toFixed(), endZone: this.zoneOf(end), reason,
       squareoffSide: filled.gt(0) ? side : null, squareoffQty: filled.toFixed(),
       squareoffPrice: filled.gt(0) ? closePrice.toDecimalPlaces(12).toFixed() : null,
-      squareoffPnl: pnl.toDecimalPlaces(18).toFixed(), closedAt: Date.now(),
+      squareoffPnl: pnl.toDecimalPlaces(18).toFixed(), closedAt: Date.now(), kind,
     };
     Object.assign(b, patch);
     await this.store.updateBasket(b.id, patch);
     this.rec.squareoffPnl = new D(this.rec.squareoffPnl).plus(pnl).toDecimalPlaces(18).toFixed();
     await this.store.updateBot(this.id, { squareoffPnl: this.rec.squareoffPnl });
-    this.info(`Basket #${b.index} ${b.startZone} → ${patch.endZone} closed (${REASON_TEXT[reason]}): ` +
+    this.info(`Basket #${b.index} ${b.startZone} → ${patch.endZone}${kind ? ` [${kind === "favour" ? "Favour" : "Unfavour 2×"}]` : ""} closed (${REASON_TEXT[reason]}): ` +
       (filled.gt(0) ? `square-off ${side.toUpperCase()} ${filled.toFixed()} @ ${closePrice.toSignificantDigits(10).toFixed()}` : "position was already 0") +
       `, square-off PnL ${pnl.toSignificantDigits(8).toFixed()}, RTP PnL ${new D(b.rtpPnl).toSignificantDigits(8).toFixed()} (${b.roundtrips} roundtrips)`);
     this.placeErrors = 0;
@@ -851,8 +925,8 @@ export class GridBot {
     const carry = leftover.gt(0) ? { side: (net.gt(0) ? "buy" : "sell") as Side, qty: leftover, price: closePrice } : null;
     const held = carry ? `${carry.side === "buy" ? "long" : "short"} ${carry.qty.toFixed()}` : "";
     if (openNext) {
-      this.basket = await this.openBasket(b.index + 1, end, carry);
-      this.levels = await GridBot.computeLevels(this.rec, this.adapter, end);
+      this.basket = await this.openBasket(b.index + 1, end, carry, dir);
+      this.levels = await GridBot.computeLevels(this.rec, this.adapter, end, this.basket.trend);
       this.info(`Basket #${this.basket.index} started at ${end.toFixed()} (${this.basket.startZone}) with ` +
         (carry ? `a small leftover ${held} carried forward from basket #${b.index}` : "position 0") + ` and ${this.levels.length} grid levels`);
     } else if (carry) {
@@ -1018,6 +1092,13 @@ export class GridBot {
         count: basketCount(this.rec.config), qty: this.basketQty().toSignificantDigits(12).toFixed(),
         closed: this.basket ? this.basket.index - (this.basket.status === "closed" ? 0 : 1) : 0,
         current: this.basket ? basketView(this.basket) : null,
+        sides: this.sided && this.basket ? {
+          upClose: new D(this.basket.startPrice).plus(this.closeDistance("up")).toFixed(),
+          downClose: new D(this.basket.startPrice).minus(this.closeDistance("down")).toFixed(),
+          upKind: kindOfDirection("up", this.basket.trend), downKind: kindOfDirection("down", this.basket.trend),
+          favourQty: this.rec.config.favourQty!, unfavourQty: this.rec.config.unfavourQty!,
+          upExposure: this.openExposure("up").toFixed(), downExposure: this.openExposure("down").toFixed(),
+        } : null,
       } : null,
       unrealizedPnl: unrealized.toFixed(), fees: this.rec.fees, netPnl: net.toFixed(),
       activeLevels: this.levels.length,
@@ -1066,6 +1147,7 @@ export function basketView(b: BasketRecord): BasketView {
     index: b.index, status: b.status, startPrice: b.startPrice, startZone: b.startZone, endPrice: b.endPrice, endZone: b.endZone,
     reason: b.reason, roundtrips: b.roundtrips, rtpPnl: b.rtpPnl, squareoffSide: b.squareoffSide, squareoffQty: b.squareoffQty,
     squareoffPrice: b.squareoffPrice, squareoffPnl: b.squareoffPnl, carryInSide: b.carryInSide, carryInQty: b.carryInQty,
+    trend: b.trend, kind: b.kind,
     startedAt: b.startedAt, closedAt: b.closedAt,
   };
 }

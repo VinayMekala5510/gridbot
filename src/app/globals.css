@@ -461,3 +461,9 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .reason-tag.qty_full, .reason-tag.total_distance { color: var(--warn); background: rgba(245, 184, 74, .14); }
 .reason-tag.open { color: var(--accent-2); background: rgba(79, 140, 255, .14); }
 .route-table td small.carry { color: var(--warn); }
+.kind-tag { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-left: 4px; font-family: inherit; }
+.kind-tag.favour { color: var(--buy); background: rgba(34, 197, 139, .14); }
+.kind-tag.unfavour { color: var(--live); background: rgba(255, 138, 61, .16); }
+.route-table td small.kind-tag.favour { color: var(--buy); }
+.route-table td small.kind-tag.unfavour { color: var(--live); }
+.volume.sides { display: grid; gap: 10px; }

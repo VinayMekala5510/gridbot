@@ -1,7 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
 import { EXCHANGES, exchangeInfo } from "@/shared/exchanges";
-import { basketCount } from "@/shared/types";
 import type { AccountView, BotMode, ExchangeId, GridModel } from "@/shared/types";
 import { api, fmt } from "../lib/client";
 import { Card, Field } from "./ui";
@@ -17,7 +16,9 @@ const empty = {
   name: "", exchange: "hyperliquid" as ExchangeId, mode: "paper" as BotMode, accountId: "", symbol: "",
   spread: "", targetSpread: "", steps: "5", stepQty: "", mmQty: "", upperLimit: "", lowerLimit: "", entryPrice: "",
   gridModel: "step-grid" as GridModel, totalDistance: "", basketDistance: "",
+  favourSpread: "", favourTargetSpread: "", favourQty: "", unfavourSpread: "", unfavourTargetSpread: "", unfavourQty: "",
 };
+const SIDE_KEYS = ["favourSpread", "favourTargetSpread", "favourQty", "unfavourSpread", "unfavourTargetSpread", "unfavourQty"] as const;
 
 export function BotParameters({ accounts, activeAccountId, notify, onCreated }: Props) {
   const [form, setForm] = useState(empty);
@@ -86,10 +87,12 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
   const targetTooWide = Number.isFinite(targetSpread) && Number.isFinite(range) && targetSpread >= range;
   const r = (x: number) => fmt(Number(x.toPrecision(10)));
   const isBasket = form.gridModel === "basket-grid";
-  const baskets = isBasket && n(form.totalDistance) > 0 && n(form.basketDistance) > 0 ? basketCount(form) : NaN;
-  const uneven = Number.isFinite(baskets) && Math.abs(n(form.totalDistance) / n(form.basketDistance) - baskets) > 1e-9;
-  const basketQty = n(form.mmQty) / baskets;
-  const maxEntries = Math.floor((isBasket ? basketQty : n(form.mmQty)) / n(form.stepQty) + 1e-9);
+  const bd = n(form.basketDistance);
+  const fSpread = n(form.favourSpread), fTarget = n(form.favourTargetSpread), fQty = n(form.favourQty);
+  const uSpread = n(form.unfavourSpread), uTarget = n(form.unfavourTargetSpread), uQty = n(form.unfavourQty);
+  const steps1 = (qty: number) => Math.floor(qty / n(form.stepQty) + 1e-9);
+  const maxEntries = steps1(n(form.mmQty));
+  const ok = (...xs: number[]) => xs.every(Number.isFinite);
 
   async function useMarket() {
     if (!form.symbol.trim()) return notify("error", "Enter a symbol first.");
@@ -102,6 +105,8 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
         ...f, entryPrice: price,
         upperLimit: f.upperLimit || round(p * 1.1), lowerLimit: f.lowerLimit || round(p * 0.9),
         spread: f.spread || round(p * 0.005), targetSpread: f.targetSpread || round(p * 0.004),
+        favourSpread: f.favourSpread || round(p * 0.005), favourTargetSpread: f.favourTargetSpread || round(p * 0.004),
+        unfavourSpread: f.unfavourSpread || round(p * 0.005), unfavourTargetSpread: f.unfavourTargetSpread || round(p * 0.004),
       }));
     } catch (err) {
       notify("error", (err as Error).message);
@@ -120,6 +125,9 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
       await api("/api/bots", "POST", {
         ...form, steps, accountId: form.mode === "live" && account ? account.id : null,
         totalDistance: isBasket ? form.totalDistance : null, basketDistance: isBasket ? form.basketDistance : null,
+        // basket-grid uses the Favour/Unfavour settings instead of the single spread/target/qty.
+        spread: isBasket ? null : form.spread, targetSpread: isBasket ? null : form.targetSpread, mmQty: isBasket ? null : form.mmQty,
+        ...Object.fromEntries(SIDE_KEYS.map(k => [k, isBasket ? form[k] : null])),
       });
       notify("ok", `Bot "${form.name}" added and started.`);
       setForm(f => ({ ...f, name: "" }));
@@ -192,9 +200,11 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
               <span className="muted"> ({symbols.error})</span>
             </p>
           )}
-          <Num label="Spread" info="Price distance from the entry price to each next grid level." value={form.spread} onChange={set("spread")} />
-          <Num label="Target spread" info="Profit distance: a filled sell gets a buy target this much lower; a filled buy gets a sell target this much higher." value={form.targetSpread} onChange={set("targetSpread")} />
-          {targetTooWide && <p className="hint warn">Target spread {form.targetSpread} is wider than the whole price range ({r(range)}). The bot will not start with this — check the value.</p>}
+          {!isBasket && <>
+            <Num label="Spread" info="Price distance from the entry price to each next grid level." value={form.spread} onChange={set("spread")} />
+            <Num label="Target spread" info="Profit distance: a filled sell gets a buy target this much lower; a filled buy gets a sell target this much higher." value={form.targetSpread} onChange={set("targetSpread")} />
+            {targetTooWide && <p className="hint warn">Target spread {form.targetSpread} is wider than the whole price range ({r(range)}). The bot will not start with this — check the value.</p>}
+          </>}
           <div className="row2">
             <Field label="Steps" info="Grid levels above and below the entry price. Only 3 buy and 3 sell orders rest at a time; when one fills, the next level is placed.">
               <input type="number" min={1} max={100} step={1} value={form.steps} onChange={set("steps")} required />
@@ -203,17 +213,29 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
           </div>
         </Card>
 
+        {isBasket && <>
+          <Card title="Bot Favour Side" icon="↗">
+            <p className="hint">Continuing the previous basket&apos;s direction. That side of the grid uses these settings, and the basket closes after <b>1× basket distance</b>{Number.isFinite(bd) ? ` (${r(bd)})` : ""}. The first basket uses Favour on both sides.</p>
+            <Num label="Favour spread" info="Distance between grid levels on the Favour side." value={form.favourSpread} onChange={set("favourSpread")} />
+            <Num label="Favour target spread" info="Profit distance for entries filled on the Favour side." value={form.favourTargetSpread} onChange={set("favourTargetSpread")} />
+            <Num label="Favour quantity" info="Qty the Favour side of a basket may hold (filled entries whose target has not filled). When it is full the basket is squared off." value={form.favourQty} onChange={set("favourQty")} />
+          </Card>
+          <Card title="Bot Unfavour Side" icon="↘">
+            <p className="hint">Reversing the previous basket&apos;s direction. That side of the grid uses these settings, and the basket needs <b>2× basket distance</b>{Number.isFinite(bd) ? ` (${r(bd * 2)})` : ""} to close.</p>
+            <Num label="Unfavour spread" info="Distance between grid levels on the Unfavour side." value={form.unfavourSpread} onChange={set("unfavourSpread")} />
+            <Num label="Unfavour target spread" info="Profit distance for entries filled on the Unfavour side." value={form.unfavourTargetSpread} onChange={set("unfavourTargetSpread")} />
+            <Num label="Unfavour quantity" info="Qty the Unfavour side of a basket may hold. When it is full the basket is squared off." value={form.unfavourQty} onChange={set("unfavourQty")} />
+          </Card>
+        </>}
+
         <Card title="Risk / Limits" icon="⛨">
-          <Num label="Market making qty" info={isBasket
-            ? "Split equally across the baskets: each basket may hold Market making qty ÷ number of baskets. When a basket's qty is full it is squared off and the next basket starts."
-            : "Ceiling on steps in use: filled entries whose target has not filled yet. A completed roundtrip frees its step. When open exposure reaches this, the bot stops and cancels all its orders."} value={form.mmQty} onChange={set("mmQty")} />
+          {!isBasket && <Num label="Market making qty" info="Ceiling on steps in use: filled entries whose target has not filled yet. A completed roundtrip frees its step. When open exposure reaches this, the bot stops and cancels all its orders." value={form.mmQty} onChange={set("mmQty")} />}
           {isBasket && (
             <div className="row2">
-              <Num label="Total distance" info="The bot squares off and stops once the price is this far from the bot entry price (up or down)." value={form.totalDistance} onChange={set("totalDistance")} />
-              <Num label="Basket distance" info="A basket is squared off at market once the price moves this far from the basket's start price. Number of baskets = total distance ÷ basket distance." value={form.basketDistance} onChange={set("basketDistance")} />
+              <Num label="Total distance" info="The bot squares off and stops once the price is this far from the bot entry price (up or down), even in the middle of a 2× Unfavour basket." value={form.totalDistance} onChange={set("totalDistance")} />
+              <Num label="Basket distance" info="A Favour basket closes after this move; an Unfavour (reversal) basket after twice this move." value={form.basketDistance} onChange={set("basketDistance")} />
             </div>
           )}
-          {uneven && <p className="hint warn">Total distance ÷ basket distance = {r(n(form.totalDistance) / n(form.basketDistance))}, rounded to {baskets} baskets.</p>}
           <div className="row2">
             <Num label="Upper limit" info="If the market price rises above this, the bot stops completely." value={form.upperLimit} onChange={set("upperLimit")} />
             <Num label="Lower limit" info="If the market price falls below this, the bot stops completely." value={form.lowerLimit} onChange={set("lowerLimit")} />
@@ -224,14 +246,25 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
         <Card title="Summary" icon="▦" className="summary-card">
           <dl className="summary">
             <div><dt>Grid levels</dt><dd>{Number.isFinite(steps) ? `${steps} buy + ${steps} sell` : "—"}</dd></div>
-            <div><dt>Grid range</dt><dd>{Number.isFinite(entry) && Number.isFinite(spread) && Number.isFinite(steps)
-              ? `${fmt(entry - steps * spread)} – ${fmt(entry + steps * spread)}` : "—"}</dd></div>
             <div><dt>Grid model</dt><dd>{form.gridModel}</dd></div>
-            {isBasket && <div><dt>Baskets</dt><dd>{Number.isFinite(baskets) ? `${baskets} × ${Number.isFinite(basketQty) ? r(basketQty) : "—"} qty` : "—"}</dd></div>}
-            <div><dt>{isBasket ? "Steps per basket" : "Steps that can be in use"}</dt><dd>{Number.isFinite(maxEntries) ? maxEntries : "—"}</dd></div>
+            {!isBasket && <>
+              <div><dt>Grid range</dt><dd>{ok(entry, spread, steps) ? `${fmt(entry - steps * spread)} – ${fmt(entry + steps * spread)}` : "—"}</dd></div>
+              <div><dt>Steps that can be in use</dt><dd>{Number.isFinite(maxEntries) ? maxEntries : "—"}</dd></div>
+            </>}
+            {isBasket && <>
+              <div><dt>Favour basket</dt><dd>{ok(bd, fQty) ? `closes after ${r(bd)} · qty ${r(fQty)} (${steps1(fQty)} steps)` : "—"}</dd></div>
+              <div><dt>Unfavour basket</dt><dd>{ok(bd, uQty) ? `closes after ${r(bd * 2)} · qty ${r(uQty)} (${steps1(uQty)} steps)` : "—"}</dd></div>
+              <div><dt>First basket</dt><dd>{ok(entry, bd) ? `Favour both ways: closes at ${r(entry + bd)} or ${r(entry - bd)}` : "—"}</dd></div>
+            </>}
             <div><dt>Open at once</dt><dd>{Number.isFinite(steps) ? `${Math.min(3, steps)} buy + ${Math.min(3, steps)} sell` : "—"}</dd></div>
-            <div><dt>Sell entry → target</dt><dd className={targetTooWide ? "neg" : ""}>{Number.isFinite(entry) && Number.isFinite(spread) && Number.isFinite(targetSpread) ? `SELL ${r(entry + spread)} → BUY ${r(entry + spread - targetSpread)}` : "—"}</dd></div>
-            <div><dt>Buy entry → target</dt><dd className={targetTooWide ? "neg" : ""}>{Number.isFinite(entry) && Number.isFinite(spread) && Number.isFinite(targetSpread) ? `BUY ${r(entry - spread)} → SELL ${r(entry - spread + targetSpread)}` : "—"}</dd></div>
+            {!isBasket && <>
+              <div><dt>Sell entry → target</dt><dd className={targetTooWide ? "neg" : ""}>{ok(entry, spread, targetSpread) ? `SELL ${r(entry + spread)} → BUY ${r(entry + spread - targetSpread)}` : "—"}</dd></div>
+              <div><dt>Buy entry → target</dt><dd className={targetTooWide ? "neg" : ""}>{ok(entry, spread, targetSpread) ? `BUY ${r(entry - spread)} → SELL ${r(entry - spread + targetSpread)}` : "—"}</dd></div>
+            </>}
+            {isBasket && <>
+              <div><dt>Favour entry → target</dt><dd>{ok(entry, fSpread, fTarget) ? `SELL ${r(entry + fSpread)} → BUY ${r(entry + fSpread - fTarget)}` : "—"}</dd></div>
+              <div><dt>Unfavour entry → target</dt><dd>{ok(entry, uSpread, uTarget) ? `e.g. BUY ${r(entry - uSpread)} → SELL ${r(entry - uSpread + uTarget)}` : "—"}</dd></div>
+            </>}
             <div><dt>Mode</dt><dd className={form.mode === "live" ? "live-text" : ""}>{form.mode === "live" ? `LIVE · ${account?.name ?? "no account"}` : "Paper"}</dd></div>
           </dl>
           <button className={`btn primary big ${form.mode === "live" ? "live" : ""}`} disabled={busy}>

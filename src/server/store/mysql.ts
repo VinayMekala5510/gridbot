@@ -150,6 +150,14 @@ const ADDED_COLUMNS: { table: string; column: string; ddl: string }[] = [
   { table: "baskets", column: "carry_in_side", ddl: "VARCHAR(4) NULL" },
   { table: "baskets", column: "carry_in_qty", ddl: "DECIMAL(38,18) NOT NULL DEFAULT 0" },
   { table: "baskets", column: "carry_in_price", ddl: "DECIMAL(38,18) NULL" },
+  { table: "bots", column: "favour_spread", ddl: "DECIMAL(38,18) NULL" },
+  { table: "bots", column: "favour_target_spread", ddl: "DECIMAL(38,18) NULL" },
+  { table: "bots", column: "favour_qty", ddl: "DECIMAL(38,18) NULL" },
+  { table: "bots", column: "unfavour_spread", ddl: "DECIMAL(38,18) NULL" },
+  { table: "bots", column: "unfavour_target_spread", ddl: "DECIMAL(38,18) NULL" },
+  { table: "bots", column: "unfavour_qty", ddl: "DECIMAL(38,18) NULL" },
+  { table: "baskets", column: "trend", ddl: "VARCHAR(4) NULL" },
+  { table: "baskets", column: "kind", ddl: "VARCHAR(10) NULL" },
 ];
 
 type Row = RowDataPacket & Record<string, unknown>;
@@ -168,6 +176,8 @@ function botFromRow(r: Row): BotRecord {
     lowerLimit: dec(r.lower_limit), entryPrice: dec(r.entry_price),
     gridModel: (r.grid_model ?? "step-grid") as BotConfig["gridModel"],
     totalDistance: decOrNull(r.total_distance), basketDistance: decOrNull(r.basket_distance),
+    favourSpread: decOrNull(r.favour_spread), favourTargetSpread: decOrNull(r.favour_target_spread), favourQty: decOrNull(r.favour_qty),
+    unfavourSpread: decOrNull(r.unfavour_spread), unfavourTargetSpread: decOrNull(r.unfavour_target_spread), unfavourQty: decOrNull(r.unfavour_qty),
   };
   return {
     id: Number(r.id), config, status: r.status as BotStatus,
@@ -206,7 +216,7 @@ const BOT_COLUMNS: Record<keyof BotPatch, string> = {
 const BASKET_COLUMNS: Record<keyof BasketPatch, string> = {
   status: "status", endPrice: "end_price", endZone: "end_zone", reason: "reason", roundtrips: "roundtrips",
   rtpPnl: "rtp_pnl", squareoffSide: "squareoff_side", squareoffQty: "squareoff_qty", squareoffPrice: "squareoff_price",
-  squareoffPnl: "squareoff_pnl", closedAt: "closed_at",
+  squareoffPnl: "squareoff_pnl", closedAt: "closed_at", kind: "kind",
 };
 
 function basketFromRow(r: Row): BasketRecord {
@@ -219,6 +229,7 @@ function basketFromRow(r: Row): BasketRecord {
     squareoffPrice: decOrNull(r.squareoff_price), squareoffPnl: dec(r.squareoff_pnl),
     carryInSide: (r.carry_in_side ?? null) as BasketRecord["carryInSide"], carryInQty: dec(r.carry_in_qty ?? 0),
     carryInPrice: decOrNull(r.carry_in_price),
+    trend: (r.trend ?? null) as BasketRecord["trend"], kind: (r.kind ?? null) as BasketRecord["kind"],
     startedAt: ms(r.started_at), closedAt: msOrNull(r.closed_at),
   };
 }
@@ -294,10 +305,14 @@ export class MysqlStore implements Store {
     const now = Date.now();
     const [res] = await this.pool.execute<ResultSetHeader>(
       `INSERT INTO bots (name, exchange, mode, account_id, symbol, spread, target_spread, steps, step_qty, mm_qty,
-        upper_limit, lower_limit, entry_price, grid_model, total_distance, basket_distance, status, fill_cursor, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        upper_limit, lower_limit, entry_price, grid_model, total_distance, basket_distance,
+        favour_spread, favour_target_spread, favour_qty, unfavour_spread, unfavour_target_spread, unfavour_qty,
+        status, fill_cursor, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [c.name, c.exchange, c.mode, c.accountId, c.symbol, c.spread, c.targetSpread, c.steps, c.stepQty, c.mmQty,
         c.upperLimit, c.lowerLimit, c.entryPrice, c.gridModel ?? "step-grid", c.totalDistance ?? null, c.basketDistance ?? null,
+        c.favourSpread ?? null, c.favourTargetSpread ?? null, c.favourQty ?? null,
+        c.unfavourSpread ?? null, c.unfavourTargetSpread ?? null, c.unfavourQty ?? null,
         status, now, new Date(now)]);
     const [rows] = await this.pool.execute<Row[]>("SELECT * FROM bots WHERE id = ?", [res.insertId]);
     return botFromRow(rows[0]);
@@ -392,11 +407,12 @@ export class MysqlStore implements Store {
   async createBasket(b: Omit<BasketRecord, "id">) {
     const [res] = await this.pool.execute<ResultSetHeader>(
       `INSERT INTO baskets (bot_id, idx, status, start_price, start_zone, end_price, end_zone, reason, roundtrips, rtp_pnl,
-        squareoff_side, squareoff_qty, squareoff_price, squareoff_pnl, carry_in_side, carry_in_qty, carry_in_price, started_at, closed_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        squareoff_side, squareoff_qty, squareoff_price, squareoff_pnl, carry_in_side, carry_in_qty, carry_in_price, trend, kind,
+        started_at, closed_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [b.botId, b.index, b.status, b.startPrice, b.startZone, b.endPrice, b.endZone, b.reason, b.roundtrips, b.rtpPnl,
         b.squareoffSide, b.squareoffQty, b.squareoffPrice, b.squareoffPnl, b.carryInSide, b.carryInQty, b.carryInPrice,
-        new Date(b.startedAt), date(b.closedAt)]);
+        b.trend, b.kind, new Date(b.startedAt), date(b.closedAt)]);
     return { ...b, id: res.insertId };
   }
   async updateBasket(id: number, patch: BasketPatch) {

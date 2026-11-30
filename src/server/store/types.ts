@@ -1,4 +1,4 @@
-import type { BasketReason, BotConfig, BotStatus, ExchangeId, OrderRole, OrderStatus, Side } from "../../shared/types";
+import type { BasketKind, BasketReason, BotConfig, Direction, BotStatus, ExchangeId, OrderRole, OrderStatus, Side } from "../../shared/types";
 
 export interface AccountRecord {
   id: number;
@@ -102,11 +102,13 @@ export interface BasketRecord {
   carryInQty: string;
   /** Price the carried leftover is valued from (the previous square-off price). */
   carryInPrice: string | null;
+  trend: Direction | null;
+  kind: BasketKind | null;
   startedAt: number;
   closedAt: number | null;
 }
 
-export type BasketPatch = Partial<Omit<BasketRecord, "id" | "botId" | "index" | "startPrice" | "startZone" | "startedAt" | "carryInSide" | "carryInQty" | "carryInPrice">>;
+export type BasketPatch = Partial<Omit<BasketRecord, "id" | "botId" | "index" | "startPrice" | "startZone" | "startedAt" | "carryInSide" | "carryInQty" | "carryInPrice" | "trend">>;
 
 export interface EventRecord {
   botId: number | null;

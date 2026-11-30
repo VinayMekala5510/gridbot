@@ -24,6 +24,7 @@ export function BotCard({ bot, now, notify, onRemoved }: { bot: BotView; now: nu
   const active = bot.status === "running" || bot.status === "idle";
   // basket-grid: the ceiling is one basket's share of Market making qty.
   const cap = bot.basket ? Number(bot.basket.qty) : Number(c.mmQty);
+  const sides = bot.basket?.sides ?? null;
   const used = Number(bot.openExposure) / cap;
   const stepsTotal = Math.floor(cap / Number(c.stepQty) + 1e-9);
   const stepsUsed = Math.round(Number(bot.openExposure) / Number(c.stepQty) * 100) / 100;
@@ -78,17 +79,27 @@ export function BotCard({ bot, now, notify, onRemoved }: { bot: BotView; now: nu
           <div><dt>Mode</dt><dd>{c.mode === "live" ? "Live" : "Paper"}</dd></div>
           <div><dt>Account</dt><dd>{bot.accountName ?? "—"}</dd></div>
           <div><dt>Bot entry price</dt><dd>{fmt(c.entryPrice)}</dd></div>
-          <div><dt>Spread</dt><dd>{fmt(c.spread)}</dd></div>
-          <div><dt>Target spread</dt><dd>{fmt(c.targetSpread)}</dd></div>
+          {!sides && <>
+            <div><dt>Spread</dt><dd>{fmt(c.spread)}</dd></div>
+            <div><dt>Target spread</dt><dd>{fmt(c.targetSpread)}</dd></div>
+          </>}
           <div><dt>Steps</dt><dd>{c.steps} <small>({bot.activeLevels} levels inside limits)</small></dd></div>
           <div><dt>Per step qty</dt><dd>{fmt(c.stepQty)}</dd></div>
-          <div><dt>Market making qty</dt><dd>{fmt(c.mmQty)}</dd></div>
+          {!sides && <div><dt>Market making qty</dt><dd>{fmt(c.mmQty)}</dd></div>}
           <div><dt>Upper limit</dt><dd>{fmt(c.upperLimit)}</dd></div>
           <div><dt>Lower limit</dt><dd>{fmt(c.lowerLimit)}</dd></div>
           {bot.basket && <>
             <div><dt>Total distance</dt><dd>{fmt(c.totalDistance)}</dd></div>
-            <div><dt>Basket distance</dt><dd>{fmt(c.basketDistance)}</dd></div>
-            <div><dt>Baskets</dt><dd>{bot.basket.count} <small>× {fmt(bot.basket.qty)} qty each</small></dd></div>
+            <div><dt>Basket distance</dt><dd>{fmt(c.basketDistance)} {sides && <small>(Unfavour {fmt(Number(c.basketDistance) * 2)})</small>}</dd></div>
+            {!sides && <div><dt>Baskets</dt><dd>{bot.basket.count} <small>× {fmt(bot.basket.qty)} qty each</small></dd></div>}
+          </>}
+          {sides && <>
+            <div><dt>Favour spread</dt><dd>{fmt(c.favourSpread)}</dd></div>
+            <div><dt>Favour target spread</dt><dd>{fmt(c.favourTargetSpread)}</dd></div>
+            <div><dt>Favour quantity</dt><dd>{fmt(c.favourQty)}</dd></div>
+            <div><dt>Unfavour spread</dt><dd>{fmt(c.unfavourSpread)}</dd></div>
+            <div><dt>Unfavour target spread</dt><dd>{fmt(c.unfavourTargetSpread)}</dd></div>
+            <div><dt>Unfavour quantity</dt><dd>{fmt(c.unfavourQty)}</dd></div>
           </>}
           <div><dt>Open at once</dt><dd>3 buy + 3 sell</dd></div>
           <div><dt>Created</dt><dd>{new Date(bot.createdAt).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}</dd></div>
@@ -96,7 +107,29 @@ export function BotCard({ bot, now, notify, onRemoved }: { bot: BotView; now: nu
         </dl>
       </section>
 
-      <div className="volume">
+      {sides ? (
+        <div className="volume sides">
+          {(["up", "down"] as const).map(dir => {
+            const kind = dir === "up" ? sides.upKind : sides.downKind;
+            const used = Number(dir === "up" ? sides.upExposure : sides.downExposure);
+            const max = Number(kind === "favour" ? sides.favourQty : sides.unfavourQty);
+            const p = Math.min(100, Math.max(0, (used / max) * 100));
+            return (
+              <div key={dir}>
+                <div className="volume-head">
+                  <span title="Filled entries on this side of the current basket whose target has not filled yet. When a side is full the basket is squared off.">
+                    {dir === "up" ? "↑ Up side (sells)" : "↓ Down side (buys)"} · <b className={`kind-tag ${kind}`}>{kind === "favour" ? "Favour" : "Unfavour"}</b>
+                    {" "}· closes at {fmt(dir === "up" ? sides.upClose : sides.downClose)}</span>
+                  <b className="mono">{fmt(used)} / {fmt(max)} <small>({p.toFixed(0)}%)</small></b>
+                </div>
+                <div className="bar" role="progressbar" aria-valuenow={Math.round(p)} aria-valuemin={0} aria-valuemax={100}>
+                  <div className={`bar-fill ${p >= 90 ? "hot" : p >= 60 ? "warm" : ""}`} style={{ width: `${p}%` }} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : <div className="volume">
         <div className="volume-head">
           <span title={bot.basket
             ? "Filled entries of the current basket whose target has not filled yet. When the basket's qty is full it is squared off and the next basket starts."
@@ -107,7 +140,7 @@ export function BotCard({ bot, now, notify, onRemoved }: { bot: BotView; now: nu
         <div className="bar" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
           <div className={`bar-fill ${pct >= 90 ? "hot" : pct >= 60 ? "warm" : ""}`} style={{ width: `${pct}%` }} />
         </div>
-      </div>
+      </div>}
 
       <div className={`metrics${bot.basket ? " with-basket" : ""}`}>
         <Metric label="Net PnL" value={fmtPnl(bot.netPnl)} cls={pnlClass(bot.netPnl)} big />
@@ -246,7 +279,8 @@ function BasketRoute({ bot }: { bot: BotView }) {
         <ol className="route-path" aria-label="Route of the baskets">
           {path.map((z, i) => (
             <Fragment key={i}>
-              {i > 0 && <li className="route-arrow" aria-hidden="true">→</li>}
+              {i > 0 && <li className="route-arrow" aria-hidden="true" title={closed[i - 1]?.kind ?? undefined}>
+                {closed[i - 1]?.kind === "unfavour" ? "⇢ 2×" : "→"}</li>}
               <li className={`route-chip${z.startsWith("UB") ? " up" : z.startsWith("LB") ? " down" : ""}${current && i === path.length - 1 ? " now" : ""}`}>{z}</li>
             </Fragment>
           ))}
@@ -266,7 +300,7 @@ function BasketRoute({ bot }: { bot: BotView }) {
                 return (
                   <tr key={b.index}>
                     <td>{b.index}</td>
-                    <td className="route-cell"><b>{b.startZone}</b> → <b>{b.endZone}</b></td>
+                    <td className="route-cell"><b>{b.startZone}</b> → <b>{b.endZone}</b> <KindTag kind={b.kind} /></td>
                     <td><small className={`reason-tag ${b.reason ?? ""}`}>{b.reason ? REASON[b.reason] : "—"}</small></td>
                     <td className="mono">{fmt(b.startPrice)} → {fmt(b.endPrice)}</td>
                     <td className="mono">{b.roundtrips}</td>
@@ -286,7 +320,9 @@ function BasketRoute({ bot }: { bot: BotView }) {
                   <td>{current.index}</td>
                   <td className="route-cell"><b>{current.startZone}</b> → <i>{running ? "running" : "stopped"}</i></td>
                   <td><small className="reason-tag open">{running ? "open" : "not squared off"}</small></td>
-                  <td className="mono">{fmt(current.startPrice)} → {fmt(bot.lastPrice)}{moved !== null && running && <small> ({fmt(Math.max(0, Number(bot.config.basketDistance) - moved))} to next basket)</small>}</td>
+                  <td className="mono">{fmt(current.startPrice)} → {fmt(bot.lastPrice)}{running && (info.sides
+                    ? <small> (closes ↑ {fmt(info.sides.upClose)} {info.sides.upKind === "favour" ? "Favour" : "Unfavour 2×"} · ↓ {fmt(info.sides.downClose)} {info.sides.downKind === "favour" ? "Favour" : "Unfavour 2×"})</small>
+                    : moved !== null && <small> ({fmt(Math.max(0, Number(bot.config.basketDistance) - moved))} to next basket)</small>)}</td>
                   <td className="mono">{current.roundtrips}</td>
                   <td className="mono"><b className={pnlClass(current.rtpPnl)}>{fmtPnl(current.rtpPnl)}</b></td>
                   <td className="mono"><small>holding {fmt(bot.openExposure)}</small><Carry b={current} /></td>
@@ -302,6 +338,12 @@ function BasketRoute({ bot }: { bot: BotView }) {
       )}
     </section>
   );
+}
+
+/** [Favour] / [Unfavour 2×] label of a closed basket (Favour/Unfavour bots only). */
+function KindTag({ kind }: { kind: BasketView["kind"] }) {
+  if (!kind) return null;
+  return <small className={`kind-tag ${kind}`}>{kind === "favour" ? "Favour" : "Unfavour 2×"}</small>;
 }
 
 /** Small square-off leftover (< 0.5) carried between baskets: "carried in" on a basket, "carried to next" on the one before. */

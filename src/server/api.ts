@@ -37,17 +37,23 @@ const botSchema = z.object({
   mode: z.enum(["paper", "live"]),
   accountId: z.number().int().positive().nullable(),
   symbol: z.string().trim().min(1).max(40).regex(/^[A-Za-z0-9._/-]+$/u, "letters, digits, - / . _ only"),
-  spread: decimal,
-  targetSpread: decimal,
+  spread: optionalPrice.transform(v => v ?? ""), // basket-grid: filled from the Favour settings
+  targetSpread: optionalPrice.transform(v => v ?? ""),
   steps: z.number().int().min(1).max(100),
   stepQty: decimal,
-  mmQty: decimal,
+  mmQty: optionalPrice.transform(v => v ?? ""),
   upperLimit: decimal,
   lowerLimit: decimal,
   entryPrice: decimal,
   gridModel: z.enum(["step-grid", "basket-grid"]).default("step-grid"),
   totalDistance: optionalPrice,
   basketDistance: optionalPrice,
+  favourSpread: optionalPrice,
+  favourTargetSpread: optionalPrice,
+  favourQty: optionalPrice,
+  unfavourSpread: optionalPrice,
+  unfavourTargetSpread: optionalPrice,
+  unfavourQty: optionalPrice,
 });
 
 function send(res: ServerResponse, status: number, body: unknown) {

@@ -58,6 +58,10 @@ export interface BasketView {
   /** Small leftover (< 0.5) carried in from the previous basket, squared off with this one. */
   carryInSide: Side | null;
   carryInQty: string;
+  /** Favour/Unfavour bots: the direction the previous basket closed in (null for the first basket). */
+  trend: Direction | null;
+  /** Favour/Unfavour bots, once closed: continued the trend (favour, 1×) or reversed it (unfavour, 2×). */
+  kind: BasketKind | null;
   startedAt: number;
   closedAt: number | null;
 }
@@ -96,7 +100,26 @@ export interface BotConfig {
   totalDistance?: string | null;
   /** basket-grid: a basket is squared off once the price moves this far from its start. */
   basketDistance?: string | null;
+  /**
+   * basket-grid with Favour/Unfavour sides (all six set; older basket-grid bots have none).
+   * Favour = continuing the previous basket's direction (closes after 1× basket distance);
+   * Unfavour = reversing it (closes after 2× basket distance).
+   */
+  favourSpread?: string | null;
+  favourTargetSpread?: string | null;
+  favourQty?: string | null;
+  unfavourSpread?: string | null;
+  unfavourTargetSpread?: string | null;
+  unfavourQty?: string | null;
 }
+
+/** True for basket-grid bots that use separate Favour/Unfavour side settings. */
+export function hasSides(c: BotConfig): boolean {
+  return gridModelOf(c) === "basket-grid" && !!c.favourSpread && !!c.unfavourSpread;
+}
+
+export type Direction = "up" | "down";
+export type BasketKind = "favour" | "unfavour";
 
 export function gridModelOf(c: Pick<BotConfig, "gridModel">): GridModel {
   return c.gridModel ?? "step-grid";
@@ -202,10 +225,22 @@ export interface BotView {
   /** basket-grid only. */
   basket: {
     count: number;
-    /** Market making qty / number of baskets. */
+    /** Market making qty / number of baskets (older basket-grid bots). */
     qty: string;
     closed: number;
     current: BasketView | null;
+    /** Favour/Unfavour bots: the current basket's close prices and qty limits. */
+    sides: {
+      upClose: string;
+      downClose: string;
+      upKind: BasketKind;
+      downKind: BasketKind;
+      favourQty: string;
+      unfavourQty: string;
+      /** Steps in use on each side of the current basket. */
+      upExposure: string;
+      downExposure: string;
+    } | null;
   } | null;
   unrealizedPnl: string;
   fees: string;
