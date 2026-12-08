@@ -584,6 +584,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   const [busy, setBusy] = useState<"" | "vendors" | "payments" | "generate">("");
   /** Numbering for vendors without a shortcut. */
   const [firstNumber, setFirstNumber] = useState(VOUCHER.firstNumber);
+  const [step, setStep] = useState<"day" | "month">("day");
 
   /** Numbers follow each voucher's vendor: its own shortcut sequence (continuing from history) or the default numbering. */
   const renumber = useCallback((ds: Day[], paidTo: number | null = vendorId, first: string = firstNumber) => {
@@ -654,6 +655,30 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   const setDayVendor = (i: number, id: number | null) => setDays(ds => renumber(ds.map((d, j) => (j === i ? { ...d, vendorId: id } : d))));
   const changePaidTo = (id: number) => { setVendorId(id); setDays(ds => renumber(ds, id)); };
   const changeFirst = (v: string) => { setFirstNumber(v); setDays(ds => renumber(ds, vendorId, v)); };
+  /** One-payment voucher (typed in, or uploaded with a single payment): its wallet and amount are edited in the table. */
+  const setPayment = (i: number, patch: Partial<DayPayment>) =>
+    setDays(ds => ds.map((d, j) => (j === i ? { ...d, payments: [{ ...(d.payments[0] ?? { wallet: "", amount: "" }), ...patch }] } : d)));
+
+  /** Adds vouchers after the last one: next day / month, same vendor, wallet, description and amount. */
+  function addVouchers(count: number) {
+    setDays(ds => {
+      const out = [...ds];
+      for (let i = 0; i < count && out.length < 500; i++) {
+        const last = out[out.length - 1];
+        if (!last) {
+          out.push({ number: "", date: today(), description: VOUCHER.description, vendorId: null, payments: [{ wallet: "", amount: "" }] });
+          continue;
+        }
+        const wallet = last.payments.find(p => p.wallet.trim())?.wallet ?? "";
+        const amount = last.payments.length ? String(sum(last.payments.map(p => p.amount)) || "") : "";
+        out.push({
+          number: "", description: last.description, vendorId: last.vendorId, payments: [{ wallet, amount }],
+          date: isIsoDate(last.date) ? (step === "day" ? addDays(last.date, 1) : addMonths(last.date, 1)) : last.date,
+        });
+      }
+      return renumber(out);
+    });
+  }
 
   const generate = () => run("generate", async () => {
     if (!companyId) throw new Error("Choose Our Company first.");
@@ -727,10 +752,11 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
         {loaded && <span className="loaded-line">✓ {loaded}</span>}
       </Card>
 
-      {days.length > 0 && (
-        <Card title={`Preview — ${days.length} voucher${days.length === 1 ? "" : "s"}`} icon="④" className="vendor-preview">
-          <div className="inline invoice-tools">
-            <span className="field-label">Vendors without a shortcut: numbers start at</span>
+      <Card title={`Vouchers (${days.length})`} icon="④" className="vendor-preview">
+          <div className="inline wrap invoice-tools">
+            <span className="field-label">New rows add</span>
+            <StepToggle step={step} setStep={setStep} />
+            <span className="field-label push-right">Without a shortcut, numbers start at</span>
             <input className="number-start" value={firstNumber} maxLength={80} onChange={e => changeFirst(e.target.value)} />
           </div>
           <div className="invoice-table">
@@ -749,28 +775,45 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
                     </td>
                     <td>
                       <div className="party-cell">
-                        <LinkTag linkedTo={d.linkedTo} partyId={d.vendorId ?? vendorId} />
-                        <code className="wallet-short" title={[...new Set(d.payments.map(p => p.wallet).filter(Boolean))].join("\n")}>
-                          {walletSummary(d.payments)}
-                        </code>
+                        {d.linkedTo !== undefined && <LinkTag linkedTo={d.linkedTo} partyId={d.vendorId ?? vendorId} />}
+                        {d.linkedTo === undefined && d.payments.length <= 1 ? (
+                          <input className="wallet-input" value={d.payments[0]?.wallet ?? ""} maxLength={200} placeholder="Wallet address"
+                            onChange={e => setPayment(i, { wallet: e.target.value })} />
+                        ) : (
+                          <code className="wallet-short" title={[...new Set(d.payments.map(p => p.wallet).filter(Boolean))].join("\n")}>
+                            {walletSummary(d.payments)}
+                          </code>
+                        )}
                       </div>
                     </td>
                     <td><input className="wide-input" value={d.description} maxLength={500} onChange={e => setDay(i, { description: e.target.value })} /></td>
-                    <td className="mono right">{money(sum(d.payments.map(p => p.amount)))}</td>
+                    <td className="mono right">
+                      {d.payments.length <= 1
+                        ? <input className="amount-input" inputMode="decimal" value={d.payments[0]?.amount ?? ""} placeholder="0.00" maxLength={40}
+                          onChange={e => setPayment(i, { amount: e.target.value })} />
+                        : money(sum(d.payments.map(p => p.amount)))}
+                    </td>
                     <td><button type="button" className="btn ghost small" aria-label={`Remove voucher ${i + 1}`} onClick={() => setDays(ds => renumber(ds.filter((_, j) => j !== i)))}>✕</button></td>
                   </tr>
                 ))}
+                {days.length === 0 && (
+                  <tr><td colSpan={7} className="muted empty-row">No vouchers yet — upload a payments file above, or click ＋ Add row.</td></tr>
+                )}
               </tbody>
               <tfoot><tr><td colSpan={5} className="right">TOTAL</td><td className="mono right">{money(grand)}</td><td /></tr></tfoot>
             </table>
           </div>
-          <div className="inline">
-            <button type="button" className="btn primary big push-right" disabled={busy !== ""} onClick={() => void generate()}>
-              {busy === "generate" ? "Generating…" : days.length === 1 ? "Generate (.docx)" : `Generate ${days.length} vouchers (.zip)`}
+          <div className="inline wrap">
+            <button type="button" className="btn secondary" disabled={days.length >= 500} onClick={() => addVouchers(1)}>＋ Add row</button>
+            <button type="button" className="btn secondary" disabled={days.length >= 500} onClick={() => addVouchers(5)}>＋ Add 5 rows</button>
+            {days.length > 0 && (
+              <button type="button" className="btn ghost" onClick={() => { if (window.confirm("Remove every row from the table?")) setDays([]); }}>Clear table</button>
+            )}
+            <button type="button" className="btn primary big push-right" disabled={busy !== "" || days.length === 0} onClick={() => void generate()}>
+              {busy === "generate" ? "Generating…" : days.length <= 1 ? "Generate voucher (.docx)" : `Generate ${days.length} vouchers (.zip)`}
             </button>
           </div>
-        </Card>
-      )}
+      </Card>
     </div>
   );
 }

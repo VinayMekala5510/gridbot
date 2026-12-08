@@ -546,3 +546,6 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .prefix-tag { display: inline-block; min-width: 44px; margin-right: 8px; padding: 1px 6px; border-radius: 6px; text-align: center; font-family: var(--mono); font-size: 11px; font-weight: 700; background: rgba(15, 118, 110, .18); color: #14b8a6; }
 .prefix-tag.none { background: transparent; color: var(--faint); }
 .number-start { width: 120px; }
+.wallet-input { min-width: 220px; font-family: var(--mono); font-size: 12px; }
+.amount-input { width: 110px; text-align: right; }
+.empty-row { text-align: center; padding: 18px 8px; }
