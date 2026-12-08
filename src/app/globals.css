@@ -526,3 +526,5 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .seg.strong button:hover:not(.on) { color: var(--text); background: var(--panel-2); }
 .seg.strong button.on { background: var(--accent); color: #fff; font-weight: 700; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08); }
 .seg.strong button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.check-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; cursor: pointer; }
+.check-row input { width: 16px; height: 16px; margin-top: 1px; accent-color: var(--accent); flex: none; }

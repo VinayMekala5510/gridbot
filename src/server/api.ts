@@ -82,7 +82,7 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u, "must be a date");
 const money = z.union([z.string(), z.number()]).transform(v => String(v).trim()).pipe(z.string().max(40));
 const partySchema = z.object({
   id: z.number().int().positive().optional(),
-  kind: z.enum(["sender", "client", "company"]),
+  kind: z.enum(["sender", "client", "vendor"]),
   name: z.string().max(200),
   address: z.string().max(500).default(""),
   contact: z.string().max(200).default(""),
@@ -102,11 +102,12 @@ const fromSchema = z.object({
 const toSchema = z.object({
   mode: z.literal("to"),
   companyId: z.number().int().positive(),
-  title: z.string().max(60).default("Daily Sales Record"),
-  receivedFrom: z.string().max(200).default(""),
+  vendorId: z.number().int().positive().nullable().default(null),
+  title: z.string().max(60).default("Payment Voucher"),
   currency: z.string().max(10).default(""),
   days: z.array(z.object({
     number: z.string().max(80), date: isoDate, description: z.string().max(500).default(""),
+    vendorId: z.number().int().positive().nullable().default(null),
     payments: z.array(z.object({ wallet: z.string().max(200).default(""), amount: money })).max(5000),
   })).max(500),
 });
@@ -114,9 +115,10 @@ const salesUploadSchema = z.object({
   fileName: z.string().max(200), data: z.string().max(11 * 1024 * 1024),
   firstNumber: z.string().max(80).default(""), startDate: z.string().max(10).default(""),
   step: z.enum(["day", "month"]).default("day"), description: z.string().max(500).default(""),
+  combine: z.boolean().default(false),
 });
 const importSchema = z.object({
-  kind: z.enum(["sender", "client", "company"]), fileName: z.string().max(200), data: z.string().max(11 * 1024 * 1024),
+  kind: z.enum(["sender", "client", "vendor"]), fileName: z.string().max(200), data: z.string().max(11 * 1024 * 1024),
 });
 const uploadSchema = z.object({
   fileName: z.string().max(200), data: z.string().max(11 * 1024 * 1024),

@@ -18,7 +18,6 @@ export class InvoiceError extends Error {}
 const DEFAULT_PARTIES: { kind: InvoicePartyKind; name: string; address: string; contact: string }[] = [
   { kind: "sender", name: "STRING FINTECH HK LTD.", address: "Flat/RM 606 6/F Hollywood Centre, 77-91 Queen's Road West, Sheung Wan, HK", contact: "info@stringfintech.com" },
   { kind: "client", name: "7searchppc", address: "29079 Whitegate Highland, CA 92346", contact: "" },
-  { kind: "company", name: "Company Name", address: "Address", contact: "Contact" },
 ];
 const DEFAULT_WALLET = { label: "SOL", address: "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d" };
 
@@ -42,7 +41,7 @@ export class InvoiceService {
   /** Creates the default profiles and wallet once (when none exist yet). */
   async init(): Promise<void> {
     if (this.seeded) return;
-    for (const kind of ["sender", "client", "company"] as const) {
+    for (const kind of ["sender", "client"] as const) {
       if ((await this.store.listInvoiceParties(kind)).length) continue;
       for (const p of DEFAULT_PARTIES.filter(d => d.kind === kind)) await this.store.saveInvoiceParty({ ...p, logo: null });
     }
@@ -56,6 +55,7 @@ export class InvoiceService {
       parties: {
         sender: await this.store.listInvoiceParties("sender"),
         client: await this.store.listInvoiceParties("client"),
+        vendor: await this.store.listInvoiceParties("vendor"),
         company: await this.store.listInvoiceParties("company"),
       },
       wallets: await this.store.listInvoiceWallets(),
@@ -79,7 +79,7 @@ export class InvoiceService {
   async deleteParty(id: number): Promise<void> {
     const p = await this.store.getInvoiceParty(id);
     if (!p) throw new InvoiceError("Profile not found");
-    if ((await this.store.listInvoiceParties(p.kind)).length <= 1) throw new InvoiceError("Keep at least one profile here — edit it instead");
+    if (p.kind !== "vendor" && (await this.store.listInvoiceParties(p.kind)).length <= 1) throw new InvoiceError("Keep at least one profile here — edit it instead");
     await this.store.deleteInvoiceParty(id);
   }
 
@@ -94,18 +94,39 @@ export class InvoiceService {
     await this.store.deleteInvoiceWallet(id);
   }
 
-  /** TO mode upload → one record per date (amounts summed), numbered from `firstNumber`. */
+  /**
+   * VENDOR upload → one voucher per vendor per date (amounts summed), numbered from `firstNumber`.
+   * Vendor names are matched to saved vendors (ignoring case); a name not saved yet is added as a new
+   * vendor (name only). A blank vendor cell leaves `vendorId` null = the default vendor on the page.
+   */
   async parseUpload(fileName: string, base64: string, firstNumber: string, description: string) {
     const data = Buffer.from(base64, "base64");
     if (!data.length) throw new InvoiceError("The file is empty");
-    try {
-      const { rows, warnings } = await readUpload(fileName, data);
-      const days = groupByDate(rows, firstNumber.trim(), description.trim() || "Daily sales");
-      return { days: days.map(d => ({ ...d, total: dayTotal(d), wallets: dayWallets(d) })), rows: rows.length, warnings };
-    } catch (err) {
-      if (err instanceof SheetError) throw new InvoiceError(err.message);
-      throw err;
+    const { rows, warnings } = await this.sheet(() => readUpload(fileName, data));
+    const groups = groupByDate(rows, firstNumber.trim(), description.trim() || "Advertising Services");
+    const vendors = await this.store.listInvoiceParties("vendor");
+    const added: string[] = [];
+    const days: (DayRecord & { vendorName: string; total: string; wallets: string[] })[] = [];
+    for (const g of groups) {
+      let vendorId: number | null = null;
+      if (g.vendor) {
+        let v = vendors.find(x => x.name.trim().toLowerCase() === g.vendor.toLowerCase());
+        if (!v) {
+          v = await this.store.saveInvoiceParty({ kind: "vendor", name: g.vendor, address: "", contact: "", logo: null });
+          vendors.push(v);
+          added.push(v.name);
+        }
+        vendorId = v.id;
+      }
+      days.push({
+        number: g.number, date: g.date, description: g.description, vendorId, payments: g.payments,
+        vendorName: vendors.find(v => v.id === vendorId)?.name ?? "", total: dayTotal(g), wallets: dayWallets(g),
+      });
     }
+    if (added.length) {
+      warnings.unshift(`Added ${added.length} new vendor${added.length === 1 ? "" : "s"} without an address: ${added.slice(0, 5).join(", ")}${added.length > 5 ? ", …" : ""} — add their details with Edit or Bulk import.`);
+    }
+    return { days, rows: rows.length, warnings };
   }
 
   sample(kind: "vendor" | "sales" | "parties" = "vendor"): Promise<Buffer> {
@@ -120,7 +141,7 @@ export class InvoiceService {
   async parseSales(fileName: string, base64: string, fill: SalesFill) {
     const data = Buffer.from(base64, "base64");
     if (!data.length) throw new InvoiceError("The file is empty");
-    const { rows, warnings } = await this.sheet(async () => rowsToSales(await readTable(fileName, data), fill));
+    const { rows, warnings } = await this.sheet(async () => rowsToSales(await readTable(fileName, data), fill, fill.combine ?? false));
     const clients = await this.store.listInvoiceParties("client");
     const wallets = await this.store.listInvoiceWallets();
     const addedClients: string[] = [];
@@ -221,28 +242,32 @@ export class InvoiceService {
     return { batchId, invoices: out };
   }
 
-  /** TO mode: one record per day, issued by the selected Company profile. */
-  async generateTo(input: { companyId: number; title: string; receivedFrom: string; currency: string; days: DayRecord[] }): Promise<{ batchId: string; invoices: InvoiceHistoryRow[] }> {
-    const company = await this.party(input.companyId, "company", "Company");
+  /** VENDOR: one payment voucher per record, issued by Our Company and Paid To the record's vendor. */
+  async generateTo(input: { companyId: number; vendorId: number | null; title: string; currency: string; days: DayRecord[] }): Promise<{ batchId: string; invoices: InvoiceHistoryRow[] }> {
+    const company = await this.party(input.companyId, "sender", "Our Company");
+    const vendors = new Map((await this.store.listInvoiceParties("vendor")).map(v => [v.id, v]));
     const days = this.checkRows(input.days);
     const prepared = days.map((d, i) => {
-      const n = `Record ${i + 1} (${d.date})`;
+      const n = `Voucher ${i + 1} (${d.date})`;
+      const vendorId = d.vendorId ?? input.vendorId;
+      const vendor = vendorId ? vendors.get(vendorId) : undefined;
+      if (!vendor) throw new InvoiceError(`${n}: choose a vendor (Paid To)`);
       const payments = (d.payments ?? []).map((p, j) => ({ wallet: String(p.wallet ?? "").trim(), amount: positive(`${n}, payment ${j + 1}: amount`, p.amount) }));
       if (!payments.length) throw new InvoiceError(`${n}: has no payments`);
-      return { ...d, description: d.description.trim(), payments };
+      return { ...d, vendor, description: d.description.trim(), payments };
     });
     const batchId = this.batchId();
     const out: InvoiceHistoryRow[] = [];
-    const title = input.title.trim() || "Daily Sales Record";
+    const title = input.title.trim() || "Payment Voucher";
     for (const d of prepared) {
       const total = dayTotal(d);
       const docx = await dayRecordDocx({
-        company, title, receivedFrom: input.receivedFrom.trim(), currency: input.currency.trim(),
+        company, vendor: d.vendor, title, currency: input.currency.trim(),
         number: d.number, date: d.date, description: d.description, payments: d.payments, total, wallets: dayWallets(d),
       });
       out.push(await this.store.insertInvoice({
-        mode: "to", batchId, number: d.number, date: d.date, issuer: company.name, billTo: input.receivedFrom.trim() || "—",
-        description: d.description || title, total, fileName: `${safe(title)}_${safe(d.number)}_${d.date}.docx`, docx,
+        mode: "to", batchId, number: d.number, date: d.date, issuer: company.name, billTo: d.vendor.name,
+        description: d.description || title, total, fileName: `${safe(title)}_${safe(d.number)}_${safe(d.vendor.name)}_${d.date}.docx`, docx,
       }));
     }
     return { batchId, invoices: out };

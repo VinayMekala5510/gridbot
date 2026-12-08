@@ -45,12 +45,13 @@ test("parseDate reads day-first, ISO and Excel serial dates", () => {
   assert.equal(parseAmount("abc"), null);
 });
 
-test("CSV rows are grouped by date with summed amounts and numbered from the starting number", () => {
+test("old 3-column sheet still groups by date", () => {
   const csv = "Date,Payment Wallet,Amount\n02-12-2026,walletB,5\n01-12-2026,walletA,10.5\n01-12-2026,walletA,4.5\n01-12-2026,walletC,1\nbad,row,x\n";
   const { rows, warnings } = rowsToPayments(readCsv(csv));
   assert.equal(rows.length, 4);
   assert.equal(warnings.length, 1);
   const days = groupByDate(rows, "TC/2026/0099", "Walk-in sales");
+  assert.ok(days.every(d => d.vendor === ""));
   assert.deepEqual(days.map(d => [d.number, d.date, dayTotal(d)]), [
     ["TC/2026/0099", "2026-12-01", "16"],
     ["TC/2026/0100", "2026-12-02", "5"],
@@ -80,14 +81,21 @@ test(".docx builders produce Word files with the key text", async () => {
   for (const s of ["INVOICE", "INV-0007", "BILL TO", "7searchppc", "Advertising services", "1,500.00", "PAYMENT WALLET", "2wPsp7"]) assert.ok(t1.includes(s), s);
 
   const day = await dayRecordDocx({
-    company: { name: "Company Name", address: "Address", contact: "Contact", logo: null },
-    title: "Daily Sales Record", receivedFrom: "Walk-in customers", currency: "USDT",
-    number: "REC-0001", date: "2026-12-01", description: "Daily sales",
+    company: { name: "STRING FINTECH HK LTD.", address: "HK", contact: "info@stringfintech.com", logo: null },
+    vendor: { name: "Example Vendor A", address: "1 Vendor Road", contact: "billing@vendor-a.example", logo: null },
+    title: "Payment Voucher", currency: "USDT",
+    number: "PV-0001", date: "2026-12-01", description: "Server hosting",
     payments: [{ wallet: "walletA", amount: "10" }, { wallet: "walletB", amount: "2.5" }],
     total: "12.5", wallets: ["walletA", "walletB"],
   } as Parameters<typeof dayRecordDocx>[0]);
   const t2 = await docText(day);
-  for (const s of ["REC-0001", "Walk-in customers", "walletA", "walletB", "12.50", "01 Dec 2026"]) assert.ok(t2.includes(s), s);
+  // Issued by our company (header), the vendor only appears as the payee.
+  assert.ok(t2.trimStart().startsWith("STRING FINTECH HK LTD."), t2.slice(0, 40));
+  // Line items show the description; each wallet address appears once, in the Payment Wallets section only.
+  assert.equal(t2.split("Server hosting").length - 1, 2);
+  assert.equal(t2.split("walletA").length - 1, 1);
+  assert.ok(t2.indexOf("walletA") > t2.lastIndexOf("12.50"), "wallets come after the table");
+  for (const s of ["PAYMENT VOUCHER", "PAID TO", "Example Vendor A", "1 Vendor Road", "VOUCHER DETAILS", "PV-0001", "walletA", "walletB", "12.50", "01 Dec 2026"]) assert.ok(t2.includes(s), s);
 });
 
 test("service: defaults, generate FROM and TO, history and zip", async () => {
@@ -95,7 +103,7 @@ test("service: defaults, generate FROM and TO, history and zip", async () => {
   const setup = await inv.setup();
   assert.equal(setup.parties.sender[0].name, "STRING FINTECH HK LTD.");
   assert.equal(setup.parties.client[0].name, "7searchppc");
-  assert.equal(setup.parties.company[0].name, "Company Name");
+  assert.deepEqual(setup.parties.vendor, []);
   assert.equal(setup.wallets[0].label, "SOL");
 
   const from = await inv.generateFrom({
@@ -120,16 +128,19 @@ test("service: defaults, generate FROM and TO, history and zip", async () => {
     ],
   }), InvoiceError);
 
-  const to = await inv.generateTo({
-    companyId: setup.parties.company[0].id, title: "Daily Sales Record", receivedFrom: "Walk-in customers", currency: "USDT",
-    days: [{ number: "REC-0001", date: "2026-12-01", description: "Daily sales", payments: [{ wallet: "w1", amount: "3" }, { wallet: "w1", amount: "4" }] }],
-  });
+  const day = { number: "PV-0001", date: "2026-12-01", description: "Hosting", vendorId: null, payments: [{ wallet: "w1", amount: "3" }, { wallet: "w1", amount: "4" }] };
+  // No vendor anywhere → refused.
+  await assert.rejects(inv.generateTo({ companyId: setup.parties.sender[0].id, vendorId: null, title: "Payment Voucher", currency: "USDT", days: [day] }), InvoiceError);
+  const vendor = await inv.saveParty({ kind: "vendor", name: "Example Vendor A", address: "1 Vendor Road", contact: "" });
+  const to = await inv.generateTo({ companyId: setup.parties.sender[0].id, vendorId: vendor.id, title: "Payment Voucher", currency: "USDT", days: [day] });
   assert.equal(to.invoices[0].total, "7");
+  assert.equal(to.invoices[0].issuer, "STRING FINTECH HK LTD.");
+  assert.equal(to.invoices[0].billTo, "Example Vendor A");
 
   const history = await inv.history();
   assert.equal(history.length, 3);
   const file = await inv.file(to.invoices[0].id);
-  assert.ok((await docText(file.docx)).includes("REC-0001"));
+  assert.ok((await docText(file.docx)).includes("PV-0001"));
   const z = await inv.zip(from.batchId);
   const names = Object.keys((await JSZip.loadAsync(z.data)).files);
   assert.equal(names.length, 2);
@@ -167,9 +178,16 @@ test("pasted tab-separated text and profile lists", () => {
 });
 
 test("sample sheets read back", async () => {
-  const sales = rowsToSales(await readTable("s.xlsx", await sampleSalesXlsx()), fill);
+  const salesTable = await readTable("s.xlsx", await sampleSalesXlsx());
+  const sales = rowsToSales(salesTable, fill);
   assert.deepEqual(sales.warnings, []);
   assert.deepEqual(sales.rows.map(r => r.number), ["INV-0001", "INV-0002", "INV-0003", "INV-0004"]);
+  const combined = rowsToSales(salesTable, fill, true);
+  assert.deepEqual(combined.rows.map(r => [r.number, r.date, r.amount, r.description]), [
+    ["INV-0001", "2026-12-01", "2000", "Advertising Services"],
+    ["INV-0002", "2026-12-02", "1650", "Advertising Services"],
+    ["INV-0003", "2026-12-03", "900", "Advertising Services"],
+  ]);
   const parties = rowsToParties(await readTable("p.xlsx", await samplePartiesXlsx()));
   assert.equal(parties.rows.length, 2);
 });
@@ -198,4 +216,78 @@ test("service: SALES upload matches/creates clients and wallets; per-row Bill To
   assert.equal(clients.find(c => c.id === newClient.id)!.address, "9 Road, Town");
   assert.equal(clients.find(c => c.name === "7searchppc")!.address, "29079 Whitegate Highland, CA 92346");
   assert.equal(clients.length, 3);
+});
+
+test("VENDOR sheet: one voucher per vendor per date, 90 days → 90 vouchers", () => {
+  const csv = "Date,Vendor,Payment Wallet,Amount,Description\n" +
+    "02-12-2026,Vendor B,wb,5,\n01-12-2026,Vendor A,wa,10.5,Hosting\n01-12-2026,vendor a,wa,4.5,\n01-12-2026,Vendor B,wb,1,Design\n";
+  const days = groupByDate(rowsToPayments(readCsv(csv)).rows, "PV-0001", "Payment to vendor");
+  assert.deepEqual(days.map(d => [d.number, d.date, d.vendor, d.description, dayTotal(d)]), [
+    ["PV-0001", "2026-12-01", "Vendor A", "Hosting", "15"],
+    ["PV-0002", "2026-12-01", "Vendor B", "Design", "1"],
+    ["PV-0003", "2026-12-02", "Vendor B", "Payment to vendor", "5"],
+  ]);
+  // No header, 4+ columns = Date, Vendor, Wallet, Amount.
+  assert.deepEqual(rowsToPayments(readCsv("01-12-2026,Vendor C,wc,7")).rows[0], { date: "2026-12-01", vendor: "Vendor C", wallet: "wc", amount: "7", description: "" });
+
+  // 3 months, one vendor per day, two payments per day.
+  let big = "Date,Vendor,Payment Wallet,Amount\n";
+  for (let i = 0; i < 90; i++) {
+    const d = new Date(Date.UTC(2026, 11, 1 + i));
+    const ddmm = `${String(d.getUTCDate()).padStart(2, "0")}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${d.getUTCFullYear()}`;
+    const vendor = ["Vendor A", "Vendor B", "Vendor C"][i % 3];
+    big += `${ddmm},${vendor},w${i % 3},100\n${ddmm},${vendor},w${i % 3},25.5\n`;
+  }
+  const many = groupByDate(rowsToPayments(readCsv(big)).rows, "PV-0001");
+  assert.equal(many.length, 90);
+  assert.deepEqual([many[0].date, many[89].date, many[89].number], ["2026-12-01", "2027-02-28", "PV-0090"]);
+  assert.ok(many.every(d => dayTotal(d) === "125.5"));
+});
+
+test("service: VENDOR upload creates vendors, issues vouchers as our company, zips 90 files", async () => {
+  const inv = new InvoiceService(new MemoryStore());
+  const setup = await inv.setup();
+  let csv = "Date,Vendor,Payment Wallet,Amount\n";
+  for (let i = 0; i < 90; i++) {
+    const d = new Date(Date.UTC(2026, 11, 1 + i));
+    csv += `${d.toISOString().slice(0, 10)},${i % 2 ? "Vendor B" : "Vendor A"},w,10\n`;
+  }
+  const parsed = await inv.parseUpload("v.csv", Buffer.from(csv).toString("base64"), "PV-0001", "");
+  const vendors = (await inv.setup()).parties.vendor;
+  assert.deepEqual(vendors.map(v => v.name), ["Vendor A", "Vendor B"]);
+  assert.equal(parsed.days.length, 90);
+  assert.equal(parsed.days[1].vendorName, "Vendor B");
+  const out = await inv.generateTo({ companyId: setup.parties.sender[0].id, vendorId: null, title: "Payment Voucher", currency: "USDT", days: parsed.days });
+  assert.equal(out.invoices.length, 90);
+  assert.ok(out.invoices.every(i => i.issuer === "STRING FINTECH HK LTD."));
+  const z = await inv.zip(out.batchId);
+  assert.equal(Object.keys((await JSZip.loadAsync(z.data)).files).length, 90);
+  // Vendors can all be removed (the list may be empty).
+  for (const v of vendors) await inv.deleteParty(v.id);
+});
+
+test("SALES summed format: Date, Client, Wallet, Amount → one invoice per client per day", () => {
+  const csv = "Date,Client,Payment Wallet,Amount\n" +
+    "02-12-2026,Beta,wb,5\n01-12-2026,Acme,wa,10.5\n01-12-2026,acme,wa,4.5\n01-12-2026,Beta,wb,1\n01-12-2026,Beta,wc,2\n";
+  const { rows, warnings } = rowsToSales(readCsv(csv), { ...fill, description: "Advertising Services" }, true);
+  assert.deepEqual(rows.map(r => [r.number, r.date, r.client, r.amount, r.wallet, r.description]), [
+    ["INV-0100", "2026-12-01", "Acme", "15", "wa", "Advertising Services"],
+    ["INV-0101", "2026-12-01", "Beta", "3", "wb", "Advertising Services"],
+    ["INV-0102", "2026-12-02", "Beta", "5", "wb", "Advertising Services"],
+  ]);
+  assert.equal(warnings.length, 1); // Beta used two wallets on 01-12
+  // Same sheet without a header row (4 columns = Date, Client, Wallet, Amount).
+  const noHeader = rowsToSales(readCsv(csv.split("\n").slice(1).join("\n")), fill, true);
+  assert.equal(noHeader.rows.length, 3);
+
+  // 3 months daily, two clients per day, two payments each → 180 invoices.
+  let big = "Date,Client,Payment Wallet,Amount\n";
+  for (let i = 0; i < 90; i++) {
+    const d = new Date(Date.UTC(2026, 11, 1 + i)).toISOString().slice(0, 10);
+    for (const c of ["Acme", "Beta"]) big += `${d},${c},w,100\n${d},${c},w,50\n`;
+  }
+  const many = rowsToSales(readCsv(big), fill, true).rows;
+  assert.equal(many.length, 180);
+  assert.ok(many.every(r => r.amount === "150"));
+  assert.equal(many[179].number, "INV-0279");
 });

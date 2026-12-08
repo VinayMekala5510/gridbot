@@ -1,14 +1,22 @@
 // Spreadsheet uploads for Invoices (.xlsx, .csv or text pasted from Excel):
-// - VENDOR: Date, Payment Wallet, Amount → grouped by date with amounts summed.
+// - VENDOR: Date, Vendor, Payment Wallet, Amount, Description → one voucher per vendor per date, amounts summed.
 // - SALES: Bill To, Invoice Number, Date, Description, Amount, Payment Wallet → one invoice per row.
 // - Profiles: Name, Address, Contact → bulk import of companies / clients.
 // Also writes the sample .xlsx files.
 import Decimal from "decimal.js";
 import JSZip from "jszip";
 import { addDays, addMonths, incrementNumber, isIsoDate } from "../../shared/invoices";
-import type { DayRecord } from "../../shared/invoices";
 
-export interface SheetRow { date: string; wallet: string; amount: string }
+/** One VENDOR sheet row. */
+export interface SheetRow { date: string; wallet: string; amount: string; vendor: string; description: string }
+
+const VENDOR_FIELDS: [keyof SheetRow, RegExp][] = [
+  ["wallet", /wallet|address|account/u],
+  ["date", /date/u],
+  ["amount", /amount|total|value|usd/u],
+  ["description", /desc|item|service|detail|note|purpose|particular/u],
+  ["vendor", /vendor|supplier|payee|paid\s*to|company|party|^name$/u],
+];
 
 export class SheetError extends Error {}
 
@@ -121,63 +129,79 @@ export async function readXlsx(data: Buffer): Promise<string[][]> {
 }
 
 /**
- * Turns sheet rows into payments. Columns are found by their header (Date / Wallet / Amount);
- * without a header row they are taken as A = Date, B = Payment Wallet, C = Amount.
+ * Turns a VENDOR sheet into payments. Columns are found by their header: Date, Vendor, Payment Wallet,
+ * Amount and an optional Description, in any order (only Date and Amount are required). Without a header
+ * row: 3 columns = Date, Payment Wallet, Amount; 4 or more = Date, Vendor, Payment Wallet, Amount, Description.
  * Rows that cannot be read are skipped and reported in `warnings`.
  */
 export function rowsToPayments(rows: string[][]): { rows: SheetRow[]; warnings: string[] } {
   if (!rows.length) throw new SheetError("The file is empty");
-  let col = { date: 0, wallet: 1, amount: 2 };
-  let start = 0;
-  const head = rows[0].map(c => c.trim().toLowerCase());
-  const find = (re: RegExp) => head.findIndex(h => re.test(h));
-  if (head.some(h => /date|wallet|amount/u.test(h))) {
-    const date = find(/date/u), wallet = find(/wallet|address|account/u), amount = find(/amount|total|value/u);
-    if (date < 0 || wallet < 0 || amount < 0) {
-      throw new SheetError("The header row needs three columns: Date, Payment Wallet and Amount");
-    }
-    col = { date, wallet, amount };
-    start = 1;
+  const found = headerColumns(rows[0], VENDOR_FIELDS);
+  const isHeader = found.date !== undefined && found.amount !== undefined && !rows[0].some(c => parseAmount(c) || parseDate(c));
+  const width = Math.max(...rows.slice(0, 20).map(r => r.length));
+  const col: Partial<Record<keyof SheetRow, number>> = isHeader ? found
+    : width >= 4 ? { date: 0, vendor: 1, wallet: 2, amount: 3, description: 4 } : { date: 0, wallet: 1, amount: 2 };
+  if (!isHeader && (found.date !== undefined || found.amount !== undefined) && !rows[0].some(c => parseAmount(c) || parseDate(c))) {
+    throw new SheetError("The header row needs at least a Date and an Amount column");
   }
+  const get = (r: string[], k: keyof SheetRow) => (col[k] === undefined ? "" : (r[col[k]!] ?? "").trim());
   const out: SheetRow[] = [];
   const warnings: string[] = [];
-  for (let i = start; i < rows.length; i++) {
+  for (let i = isHeader ? 1 : 0; i < rows.length; i++) {
     const r = rows[i];
     const line = i + 1;
-    const date = parseDate(r[col.date] ?? "");
-    const amount = parseAmount(r[col.amount] ?? "");
-    const wallet = (r[col.wallet] ?? "").trim();
-    if (!date) { warnings.push(`Row ${line}: date "${r[col.date] ?? ""}" not recognised — skipped (use DD-MM-YYYY or YYYY-MM-DD)`); continue; }
-    if (!amount) { warnings.push(`Row ${line}: amount "${r[col.amount] ?? ""}" is not a positive number — skipped`); continue; }
-    out.push({ date, wallet, amount });
+    const date = parseDate(get(r, "date"));
+    const amount = parseAmount(get(r, "amount"));
+    if (!date) { warnings.push(`Row ${line}: date "${get(r, "date")}" not recognised — skipped (use DD-MM-YYYY or YYYY-MM-DD)`); continue; }
+    if (!amount) { warnings.push(`Row ${line}: amount "${get(r, "amount")}" is not a positive number — skipped`); continue; }
+    out.push({ date, amount, wallet: get(r, "wallet"), vendor: get(r, "vendor").slice(0, 200), description: get(r, "description").slice(0, 500) });
   }
   if (!out.length) throw new SheetError(`No usable rows found.${warnings.length ? ` ${warnings[0]}` : ""}`);
   if (out.length > 20_000) throw new SheetError("Too many rows (20,000 at most per upload)");
   return { rows: out, warnings };
 }
 
+/** A VENDOR voucher as grouped from the sheet; `vendor` is the name from the sheet ("" = default vendor). */
+export interface VendorDay {
+  number: string;
+  date: string;
+  description: string;
+  vendor: string;
+  payments: { wallet: string; amount: string }[];
+}
+
 /**
- * One record per date (oldest first), every payment of that date kept in file order. Record numbers
- * start at `firstNumber` (blank = left for the user to fill in) and go up by 1 per day.
+ * One voucher per vendor per date: oldest date first, vendors in the order they first appear that day,
+ * payments in file order. Voucher numbers start at `firstNumber` (blank = left for the user to fill in)
+ * and go up by 1 per voucher. The description is the first one given in the group, else `description`.
  */
-export function groupByDate(rows: SheetRow[], firstNumber = "", description = "Daily sales"): DayRecord[] {
-  const byDate = new Map<string, SheetRow[]>();
-  for (const r of rows) byDate.set(r.date, [...(byDate.get(r.date) ?? []), r]);
-  return [...byDate.keys()].sort().map((date, i) => ({
-    number: firstNumber ? incrementNumber(firstNumber, i) : "",
-    date,
-    description,
-    payments: byDate.get(date)!.map(r => ({ wallet: r.wallet, amount: r.amount })),
-  }));
+export function groupByDate(rows: SheetRow[], firstNumber = "", description = "Advertising Services"): VendorDay[] {
+  const groups = new Map<string, SheetRow[]>();
+  for (const r of rows) {
+    const key = `${r.date}\u0000${r.vendor.toLowerCase()}`;
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  const keys = [...groups.keys()];
+  keys.sort((a, b) => (a.slice(0, 10) < b.slice(0, 10) ? -1 : a.slice(0, 10) > b.slice(0, 10) ? 1 : keys.indexOf(a) - keys.indexOf(b)));
+  return keys.map((key, i) => {
+    const g = groups.get(key)!;
+    return {
+      number: firstNumber ? incrementNumber(firstNumber, i) : "",
+      date: g[0].date,
+      description: g.find(r => r.description)?.description ?? description,
+      vendor: g[0].vendor,
+      payments: g.map(r => ({ wallet: r.wallet, amount: r.amount })),
+    };
+  });
 }
 
 /** Total of a day's payments. */
-export function dayTotal(day: Pick<DayRecord, "payments">): string {
+export function dayTotal(day: { payments: { amount: string }[] }): string {
   return day.payments.reduce((s, p) => s.plus(p.amount || 0), new Decimal(0)).toFixed();
 }
 
 /** Distinct wallets of a day, in first-seen order (blank ones left out). */
-export function dayWallets(day: Pick<DayRecord, "payments">): string[] {
+export function dayWallets(day: { payments: { wallet: string }[] }): string[] {
   return [...new Set(day.payments.map(p => p.wallet.trim()).filter(Boolean))];
 }
 
@@ -217,6 +241,8 @@ export interface SalesFill {
   /** Date for the first row when the sheet has none; later blanks step from the row above. */
   startDate: string;
   step: "day" | "month";
+  /** One invoice per Bill To per date, amounts added up (for daily payment sheets). */
+  combine?: boolean;
   /** Used when a row and every row above it have no description. */
   description: string;
 }
@@ -237,22 +263,28 @@ const SALES_FIELDS: [keyof SalesSheetRow, RegExp][] = [
  * (first row: `startDate`); blank description = the row above's. Blank Bill To / wallet stay blank
  * (the default selected on the page is used).
  */
-export function rowsToSales(rows: string[][], fill: SalesFill): { rows: SalesSheetRow[]; warnings: string[] } {
+export function rowsToSales(rows: string[][], fill: SalesFill, combine = false): { rows: SalesSheetRow[]; warnings: string[] } {
   if (!rows.length) throw new SheetError("The file is empty");
   const found = headerColumns(rows[0], SALES_FIELDS);
   // A header row has an Amount-like title and no amounts or dates in it.
   const isHeader = found.amount !== undefined && !rows[0].some(c => parseAmount(c) || parseDate(c));
-  const col: Partial<Record<keyof SalesSheetRow, number>> = isHeader ? found : { client: 0, number: 1, date: 2, description: 3, amount: 4, wallet: 5 };
+  // Without a header: 4 columns = Date, Client, Wallet, Amount; otherwise the full order below.
+  const width = Math.max(...rows.slice(0, 20).map(r => r.length));
+  const col: Partial<Record<keyof SalesSheetRow, number>> = isHeader ? found
+    : width === 4 ? { date: 0, client: 1, wallet: 2, amount: 3 } : { client: 0, number: 1, date: 2, description: 3, amount: 4, wallet: 5 };
   const get = (r: string[], k: keyof SalesSheetRow) => (col[k] === undefined ? "" : (r[col[k]!] ?? "").trim());
-  const out: SalesSheetRow[] = [];
   const warnings: string[] = [];
-  let prev: SalesSheetRow | null = null;
+
+  // 1. Read rows; a blank date continues from the row above.
+  type Raw = { line: number; client: string; number: string; date: string; description: string; amount: string; wallet: string };
+  let raw: Raw[] = [];
   for (let i = isHeader ? 1 : 0; i < rows.length; i++) {
     const r = rows[i];
     const line = i + 1;
     const amount = parseAmount(get(r, "amount"));
     if (!amount) { warnings.push(`Row ${line}: amount "${get(r, "amount")}" is not a positive number — skipped`); continue; }
     const rawDate = get(r, "date");
+    const prev = raw[raw.length - 1];
     let date: string | null;
     if (rawDate) {
       date = parseDate(rawDate);
@@ -260,13 +292,45 @@ export function rowsToSales(rows: string[][], fill: SalesFill): { rows: SalesShe
     } else if (prev) date = fill.step === "day" ? addDays(prev.date, 1) : addMonths(prev.date, 1);
     else if (isIsoDate(fill.startDate)) date = fill.startDate;
     else { warnings.push(`Row ${line}: no date and no start date — skipped`); continue; }
-    const number = get(r, "number") || (prev ? incrementNumber(prev.number) : fill.firstNumber.trim() || "INV-0001");
-    const description = get(r, "description") || prev?.description || fill.description.trim() || "Services";
-    const row: SalesSheetRow = { client: get(r, "client"), number, date, description, amount, wallet: get(r, "wallet") };
-    out.push(row);
-    prev = row;
+    raw.push({ line, client: get(r, "client"), number: get(r, "number"), date, description: get(r, "description"), amount, wallet: get(r, "wallet") });
   }
-  if (!out.length) throw new SheetError(`No usable rows found.${warnings.length ? ` ${warnings[0]}` : ""}`);
+  if (!raw.length) throw new SheetError(`No usable rows found.${warnings.length ? ` ${warnings[0]}` : ""}`);
+
+  // 2. Optionally one invoice per client per day: amounts added up, oldest date first.
+  if (combine) {
+    const groups = new Map<string, Raw[]>();
+    for (const r of raw) {
+      const key = `${r.date}\u0000${r.client.toLowerCase()}`;
+      groups.set(key, [...(groups.get(key) ?? []), r]);
+    }
+    raw = [...groups.values()]
+      .map((g, order) => ({ g, order }))
+      .sort((a, b) => (a.g[0].date < b.g[0].date ? -1 : a.g[0].date > b.g[0].date ? 1 : a.order - b.order))
+      .map(({ g }) => {
+        const wallets = [...new Set(g.map(r => r.wallet).filter(Boolean))];
+        if (wallets.length > 1) {
+          warnings.push(`${g[0].client || "Default Bill To"} on ${g[0].date}: ${wallets.length} different wallets — the invoice shows the first (${wallets[0]})`);
+        }
+        return {
+          ...g[0],
+          number: g.find(r => r.number)?.number ?? "",
+          description: g.find(r => r.description)?.description ?? "",
+          amount: g.reduce((s, r) => s.plus(r.amount), new Decimal(0)).toFixed(),
+          wallet: wallets[0] ?? "",
+        };
+      });
+  }
+
+  // 3. Blank numbers count on from the invoice above; blank descriptions copy it.
+  const out: SalesSheetRow[] = [];
+  for (const r of raw) {
+    const prev = out[out.length - 1];
+    out.push({
+      client: r.client, date: r.date, amount: r.amount, wallet: r.wallet,
+      number: r.number || (prev ? incrementNumber(prev.number) : fill.firstNumber.trim() || "INV-0001"),
+      description: r.description || prev?.description || fill.description.trim() || "Advertising Services",
+    });
+  }
   if (out.length > 500) throw new SheetError(`Too many invoices (${out.length}) — 500 at most per upload`);
   return { rows: out, warnings };
 }
@@ -331,26 +395,29 @@ export async function writeXlsx(sheetName: string, rows: string[][], widths: num
   return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
 }
 
-/** VENDOR sample: the three columns and a few rows (two on the same date, to show grouping). */
+/** VENDOR sample: two vendors, two payments to one vendor on the same day (summed into one voucher). */
 export function sampleXlsx(): Promise<Buffer> {
   return writeXlsx("Payments", [
-    ["Date", "Payment Wallet", "Amount"],
-    ["01-12-2026", "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d", "120.50"],
-    ["01-12-2026", "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d", "80"],
-    ["01-12-2026", "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", "45.25"],
-    ["02-12-2026", "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d", "210"],
-  ], [14, 50, 12], [2]);
+    ["Date", "Vendor", "Payment Wallet", "Amount", "Description"],
+    ["01-12-2026", "Example Vendor A", "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", "120.50", "Server hosting"],
+    ["01-12-2026", "Example Vendor A", "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", "80", ""],
+    ["01-12-2026", "Example Vendor B", "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T", "45.25", "Design work"],
+    ["02-12-2026", "Example Vendor A", "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", "210", "Server hosting"],
+  ], [13, 22, 50, 12, 24], [3]);
 }
 
-/** SALES sample: one invoice per row; blank number/date cells count on from the row above. */
+/**
+ * SALES sample: Date, Client, Payment Wallet, Amount. With "one invoice per client per day" on, the two
+ * 7searchppc rows on 01-12-2026 become one invoice of 2,000.
+ */
 export function sampleSalesXlsx(): Promise<Buffer> {
   return writeXlsx("Invoices", [
-    ["Bill To", "Invoice Number", "Date", "Description", "Amount", "Payment Wallet"],
-    ["7searchppc", "INV-0001", "01-12-2026", "Advertising services", "1500", "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d"],
-    ["7searchppc", "", "", "Advertising services", "1500", ""],
-    ["7searchppc", "", "", "Advertising services", "1650", ""],
-    ["", "", "", "", "900", ""],
-  ], [24, 16, 13, 30, 12, 50], [4]);
+    ["Date", "Client", "Payment Wallet", "Amount", "Invoice Number", "Description"],
+    ["01-12-2026", "7searchppc", "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d", "1500", "INV-0001", "Advertising Services"],
+    ["01-12-2026", "7searchppc", "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d", "500", "", ""],
+    ["02-12-2026", "7searchppc", "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d", "1650", "", ""],
+    ["03-12-2026", "7searchppc", "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d", "900", "", ""],
+  ], [13, 24, 50, 12, 16, 24], [3]);
 }
 
 /** Company / client list sample for bulk import. */

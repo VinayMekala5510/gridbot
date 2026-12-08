@@ -12,7 +12,7 @@ import { Card, Field } from "./ui";
 type Notify = (kind: "ok" | "error", text: string) => void;
 type Generated = { batchId: string; invoices: InvoiceHistoryRow[] };
 /** A TO-mode day as shown in the preview table. */
-type Day = { number: string; date: string; description: string; payments: DayPayment[] };
+type Day = { number: string; date: string; description: string; vendorId: number | null; payments: DayPayment[] };
 
 /** Tab names: SALES = our outgoing invoices (FROM), VENDOR = uploaded payment records (TO). */
 const MODE_LABEL: Record<InvoiceMode, string> = { from: "SALES", to: "VENDOR" };
@@ -87,6 +87,7 @@ export function Invoices({ notify }: { notify: Notify }) {
 const PARTY_TEXT: Record<InvoicePartyKind, { title: string; name: string; plural: string }> = {
   sender: { title: "Our Company", name: "Company name", plural: "companies" },
   client: { title: "Bill To", name: "Client name", plural: "clients" },
+  vendor: { title: "Paid To (default vendor)", name: "Vendor name", plural: "vendors" },
   company: { title: "Company", name: "Company Name", plural: "companies" },
 };
 
@@ -337,7 +338,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   const [clientId, setClientId] = useState<number | null>(clients[0]?.id ?? null);
   const [step, setStep] = useState<"day" | "month">("day");
   const [rows, setRows] = useState<FromRow[]>(() => [{
-    number: "INV-0001", date: today(), description: "Advertising services", amount: "", walletId: setup.wallets[0]?.id ?? null,
+    number: "INV-0001", date: today(), description: "Advertising Services", amount: "", walletId: setup.wallets[0]?.id ?? null,
   }]);
   const [busy, setBusy] = useState(false);
 
@@ -357,6 +358,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
 
   const [warnings, setWarnings] = useState<string[]>([]);
   const [fileName, setFileName] = useState("");
+  const [combine, setCombine] = useState(true);
 
   /** SALES sheet → replaces the table. Blank numbers/dates continue from the first row's number/date and the +1 Day/Month choice. */
   async function upload(file: File | undefined) {
@@ -367,7 +369,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
       const data = (await readFile(file)).replace(/^data:[^,]*,/u, "");
       const first = rows[0];
       const r = await api<{ rows: FromRow[]; warnings: string[] }>("/api/invoices/parse-sales", "POST", {
-        fileName: file.name, data, firstNumber: first?.number ?? "", startDate: first?.date ?? "", step, description: first?.description ?? "",
+        fileName: file.name, data, firstNumber: first?.number ?? "", startDate: first?.date ?? "", step, description: first?.description ?? "", combine,
       });
       const defaultWallet = setup.wallets[0]?.id ?? null;
       setRows(r.rows.map(x => ({ ...x, walletId: x.walletId ?? defaultWallet })));
@@ -426,11 +428,15 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
       </Card>
       <Card title="Upload invoices" icon="⇪">
         <p className="muted small">
-          Excel (.xlsx) or CSV, one invoice per row: <b>Bill To</b>, <b>Invoice Number</b>, <b>Date</b>, <b>Description</b>,{" "}
-          <b>Amount</b>, <b>Payment Wallet</b>. Only Amount is required. A blank number or date continues from the row above
-          (+1, and +1 Day / +1 Month as chosen below); a blank Bill To or wallet uses the one selected on this page.
-          A Bill To name that is not saved yet is added as a new client.
+          Excel (.xlsx) or CSV with <b>Date</b>, <b>Client</b> (Bill To), <b>Payment Wallet</b>, <b>Amount</b> — optionally also{" "}
+          <b>Invoice Number</b> and <b>Description</b>. Only Amount is required. A blank number or date continues from the row above
+          (+1, and +1 Day / +1 Month as chosen below); a blank description uses the first row&apos;s (Advertising Services);
+          a blank Client or wallet uses the one selected on this page. A client name that is not saved yet is added as a new client.
         </p>
+        <label className="check-row">
+          <input type="checkbox" checked={combine} onChange={e => setCombine(e.target.checked)} />
+          <span>Add up payments to the same client on the same date — <b>one invoice per client per day</b></span>
+        </label>
         <div className="inline invoice-tools">
           <span className="field-label">Blank dates step</span>
           <StepToggle step={step} setStep={setStep} />
@@ -507,29 +513,35 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   );
 }
 
-/* ───────────────────────── TO mode ───────────────────────── */
+/* ───────────────────────── VENDOR mode (payment vouchers) ───────────────────────── */
 
 function renumber(days: Day[], first: string): Day[] {
   return first.trim() ? days.map((d, i) => ({ ...d, number: incrementNumber(first.trim(), i) })) : days;
 }
 
 function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => Promise<void>; notify: Notify }) {
-  const companies = setup.parties.company;
-  const [companyId, setCompanyId] = useState<number | null>(companies[0]?.id ?? null);
-  const [title, setTitle] = useState("Daily Sales Record");
-  const [receivedFrom, setReceivedFrom] = useState("Walk-in customers");
+  const senders = setup.parties.sender;
+  const vendors = setup.parties.vendor;
+  const [companyId, setCompanyId] = useState<number | null>(senders[0]?.id ?? null);
+  const [vendorId, setVendorId] = useState<number | null>(vendors[0]?.id ?? null);
+  const [title, setTitle] = useState("Payment Voucher");
   const [currency, setCurrency] = useState("USDT");
-  const [firstNumber, setFirstNumber] = useState("REC-0001");
-  const [description, setDescription] = useState("Daily sales");
+  const [firstNumber, setFirstNumber] = useState("PV-0001");
+  const [description, setDescription] = useState("Advertising Services");
   const [days, setDays] = useState<Day[]>([]);
   const [fileName, setFileName] = useState("");
   const [warnings, setWarnings] = useState<string[]>([]);
   const [open, setOpen] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // A removed profile falls back to the first one left; vouchers pointing at a removed vendor use the default.
   useEffect(() => {
-    if (!companies.some(p => p.id === companyId)) setCompanyId(companies[0]?.id ?? null);
-  }, [companies, companyId]);
+    if (!senders.some(p => p.id === companyId)) setCompanyId(senders[0]?.id ?? null);
+    if (!vendors.some(p => p.id === vendorId)) setVendorId(vendors[0]?.id ?? null);
+    const ids = new Set(vendors.map(v => v.id));
+    setDays(ds => ds.some(d => d.vendorId != null && !ids.has(d.vendorId))
+      ? ds.map(d => (d.vendorId != null && !ids.has(d.vendorId) ? { ...d, vendorId: null } : d)) : ds);
+  }, [senders, vendors, companyId, vendorId]);
 
   async function upload(file: File | undefined) {
     if (!file) return;
@@ -539,11 +551,12 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
       const data = (await readFile(file)).replace(/^data:[^,]*,/u, "");
       const r = await api<{ days: (Day & { total: string; wallets: string[] })[]; rows: number; warnings: string[] }>(
         "/api/invoices/parse", "POST", { fileName: file.name, data, firstNumber, description });
-      setDays(r.days.map(d => ({ number: d.number, date: d.date, description: d.description, payments: d.payments })));
+      setDays(r.days.map(d => ({ number: d.number, date: d.date, description: d.description, vendorId: d.vendorId, payments: d.payments })));
       setWarnings(r.warnings);
       setFileName(file.name);
       setOpen(null);
-      notify("ok", `${r.rows} payments read into ${r.days.length} day${r.days.length === 1 ? "" : "s"}.`);
+      await reload(); // vendors added from the sheet
+      notify("ok", `${r.rows} payments read into ${r.days.length} voucher${r.days.length === 1 ? "" : "s"}.`);
     } catch (err) {
       notify("error", (err as Error).message);
     } finally {
@@ -556,14 +569,15 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
     setDay(i, { payments: days[i].payments.map((p, j) => (j === k ? { ...p, ...patch } : p)) });
 
   async function generate() {
-    if (!companyId) return notify("error", "Pick a Company first.");
+    if (!companyId) return notify("error", "Pick Our Company first.");
     if (!days.length) return notify("error", "Upload an Excel or CSV file first.");
+    if (!vendorId && days.some(d => !d.vendorId)) return notify("error", "Some vouchers have no vendor — choose a default vendor or a vendor on each row.");
     setBusy(true);
     try {
-      const r = await api<Generated>("/api/invoices/generate", "POST", { mode: "to", companyId, title, receivedFrom, currency, days });
+      const r = await api<Generated>("/api/invoices/generate", "POST", { mode: "to", companyId, vendorId, title, currency, days });
       downloadResult(r);
       await reload();
-      notify("ok", r.invoices.length === 1 ? `Record ${r.invoices[0].number} created.` : `${r.invoices.length} records created (zip).`);
+      notify("ok", r.invoices.length === 1 ? `Voucher ${r.invoices[0].number} created.` : `${r.invoices.length} vouchers created (zip).`);
     } catch (err) {
       notify("error", (err as Error).message);
     } finally {
@@ -572,37 +586,43 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   }
 
   const grand = sum(days.flatMap(d => d.payments.map(p => p.amount)));
+  const defaultVendor = vendors.find(v => v.id === vendorId) ?? null;
 
   return (
     <div className="form-grid">
-      <Card title="Company" icon="⌂">
-        <PartyPicker kind="company" parties={companies} value={companyId} onChange={setCompanyId} reload={reload} notify={notify} />
+      <Card title="From / Paid To" icon="⌂">
+        <PartyPicker kind="sender" parties={senders} value={companyId} onChange={setCompanyId} reload={reload} notify={notify} />
+        <PartyPicker kind="vendor" parties={vendors} value={vendorId} onChange={setVendorId} reload={reload} notify={notify} />
       </Card>
-      <Card title="Record settings" icon="⚙">
+      <Card title="Voucher settings" icon="⚙">
         <div className="row2">
           <Field label="Document title"><input value={title} onChange={e => setTitle(e.target.value)} maxLength={60} /></Field>
           <Field label="Currency"><input value={currency} onChange={e => setCurrency(e.target.value)} maxLength={10} /></Field>
         </div>
-        <Field label="Received from"><input value={receivedFrom} onChange={e => setReceivedFrom(e.target.value)} maxLength={200} /></Field>
         <div className="row2">
-          <Field label="Starting Record Number" info="Any format. Each following day gets the next number: REC-0001, REC-0002, …">
+          <Field label="Starting Voucher Number" info="Any format. Each following voucher gets the next number: PV-0001, PV-0002, …">
             <input value={firstNumber} onChange={e => { setFirstNumber(e.target.value); setDays(ds => renumber(ds, e.target.value)); }} maxLength={80} />
           </Field>
-          <Field label="Description">
+          <Field label="Default description" info="Used for vouchers whose rows have no Description in the sheet.">
             <input value={description} maxLength={500}
-              onChange={e => { const v = e.target.value; setDescription(v); setDays(ds => ds.map(d => ({ ...d, description: v }))); }} />
+              onChange={e => {
+                const v = e.target.value, old = description;
+                setDescription(v);
+                setDays(ds => ds.map(d => (d.description === old || !d.description ? { ...d, description: v } : d)));
+              }} />
           </Field>
         </div>
       </Card>
       <Card title="Upload payments" icon="⇪">
         <p className="muted small">
-          Excel (.xlsx) or CSV with 3 columns: <b>Date</b>, <b>Payment Wallet</b>, <b>Amount</b>. Dates as DD-MM-YYYY or YYYY-MM-DD.
-          Payments on the same date are added together into one record.
+          Excel (.xlsx) or CSV: <b>Date</b>, <b>Vendor</b>, <b>Payment Wallet</b>, <b>Amount</b> and optional <b>Description</b>.
+          Dates as DD-MM-YYYY or YYYY-MM-DD. Payments to the same vendor on the same date are added together into one voucher.
+          A blank Vendor uses the default vendor above; a vendor name not saved yet is added to the vendor list.
         </p>
-        <div className="inline">
+        <div className="inline wrap">
           <label className="btn secondary file-btn">
-            {busy ? "Reading…" : "Choose Excel / CSV"}
-            <input type="file" accept=".xlsx,.csv,.txt" hidden disabled={busy}
+            {busy ? "Reading…" : "Upload Excel / CSV"}
+            <input type="file" accept=".xlsx,.csv,.tsv,.txt" hidden disabled={busy}
               onChange={e => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
           </label>
           <button type="button" className="btn ghost" onClick={() => download("/api/invoices/sample.xlsx")}>Download Sample Excel</button>
@@ -611,22 +631,23 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
         {warnings.length > 0 && (
           <ul className="invoice-warnings">
             {warnings.slice(0, 8).map(w => <li key={w}>{w}</li>)}
-            {warnings.length > 8 && <li>…and {warnings.length - 8} more skipped rows.</li>}
+            {warnings.length > 8 && <li>…and {warnings.length - 8} more.</li>}
           </ul>
         )}
       </Card>
-      <Card title={`Preview (${days.length} record${days.length === 1 ? "" : "s"})`} icon="▤" className="wide">
-        {days.length === 0 ? <p className="muted">Upload a file to see one record per date here.</p> : (
+      <Card title={`Preview (${days.length} voucher${days.length === 1 ? "" : "s"})`} icon="▤" className="wide">
+        {days.length === 0 ? <p className="muted">Upload a file to see one voucher per vendor per date here.</p> : (
           <div className="invoice-table">
             <table>
               <thead>
-                <tr><th>Record Number</th><th>Date</th><th>Description</th><th>Payments</th><th>Wallets</th><th>Total</th><th /></tr>
+                <tr><th>Voucher Number</th><th>Date</th><th>Paid To</th><th>Description</th><th>Payments</th><th>Wallets</th><th>Total</th><th /></tr>
               </thead>
               <tbody>
                 {days.map((d, i) => {
                   const wallets = [...new Set(d.payments.map(p => p.wallet.trim()).filter(Boolean))];
                   return (
                     <DayRows key={i} day={d} index={i} wallets={wallets} currency={currency} open={open === i}
+                      vendors={vendors} defaultVendor={defaultVendor}
                       toggle={() => setOpen(open === i ? null : i)}
                       setDay={patch => setDay(i, patch)} setPayment={(k, patch) => setPayment(i, k, patch)}
                       remove={() => { setDays(ds => ds.filter((_, j) => j !== i)); setOpen(null); }} />
@@ -634,14 +655,14 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
                 })}
               </tbody>
               <tfoot>
-                <tr><td colSpan={5} className="right">GRAND TOTAL</td><td className="mono">{currency} {money(grand)}</td><td /></tr>
+                <tr><td colSpan={6} className="right">GRAND TOTAL</td><td className="mono">{currency} {money(grand)}</td><td /></tr>
               </tfoot>
             </table>
           </div>
         )}
         <div className="inline">
           <button type="button" className="btn primary push-right" disabled={busy || days.length === 0} onClick={() => void generate()}>
-            {busy ? "Working…" : days.length <= 1 ? "Generate record (.docx)" : `Generate ${days.length} records (.zip)`}
+            {busy ? "Working…" : days.length <= 1 ? "Generate voucher (.docx)" : `Generate ${days.length} vouchers (.zip)`}
           </button>
         </div>
       </Card>
@@ -649,8 +670,9 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   );
 }
 
-function DayRows({ day, index, wallets, currency, open, toggle, setDay, setPayment, remove }: {
-  day: Day; index: number; wallets: string[]; currency: string; open: boolean; toggle: () => void;
+function DayRows({ day, index, wallets, currency, open, vendors, defaultVendor, toggle, setDay, setPayment, remove }: {
+  day: Day; index: number; wallets: string[]; currency: string; open: boolean;
+  vendors: InvoiceParty[]; defaultVendor: InvoiceParty | null; toggle: () => void;
   setDay: (patch: Partial<Day>) => void; setPayment: (k: number, patch: Partial<DayPayment>) => void; remove: () => void;
 }) {
   const total = sum(day.payments.map(p => p.amount));
@@ -659,15 +681,22 @@ function DayRows({ day, index, wallets, currency, open, toggle, setDay, setPayme
       <tr>
         <td><input value={day.number} onChange={e => setDay({ number: e.target.value })} maxLength={80} /></td>
         <td><input type="date" value={day.date} onChange={e => setDay({ date: e.target.value })} /></td>
+        <td>
+          <select value={day.vendorId && day.vendorId !== defaultVendor?.id ? day.vendorId : ""}
+            onChange={e => setDay({ vendorId: e.target.value ? Number(e.target.value) : null })}>
+            <option value="">{defaultVendor ? `${defaultVendor.name} (default)` : "— choose vendor —"}</option>
+            {vendors.filter(v => v.id !== defaultVendor?.id).map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
+          </select>
+        </td>
         <td><input className="wide-input" value={day.description} onChange={e => setDay({ description: e.target.value })} maxLength={500} /></td>
         <td><button type="button" className="link-btn" onClick={toggle} aria-expanded={open}>{day.payments.length} {open ? "▴" : "▾"}</button></td>
         <td className="wallet-cell" title={wallets.join("\n")}>{wallets.length === 0 ? "—" : wallets.length === 1 ? wallets[0] : `${wallets.length} wallets`}</td>
         <td className="mono">{currency} {money(total)}</td>
-        <td><button type="button" className="btn ghost small" aria-label={`Remove record ${index + 1}`} onClick={remove}>✕</button></td>
+        <td><button type="button" className="btn ghost small" aria-label={`Remove voucher ${index + 1}`} onClick={remove}>✕</button></td>
       </tr>
       {open && (
         <tr className="day-detail">
-          <td colSpan={7}>
+          <td colSpan={8}>
             <table>
               <thead><tr><th>#</th><th>Payment Wallet</th><th>Amount</th></tr></thead>
               <tbody>
@@ -703,7 +732,7 @@ function HistoryTable({ history }: { history: InvoiceHistoryRow[] }) {
         <div className="alerts-table">
           <table>
             <thead>
-              <tr><th>Type</th><th>Number</th><th>Date</th><th>Issuer</th><th>Bill To / Received From</th><th>Total</th><th>Created</th><th /></tr>
+              <tr><th>Type</th><th>Number</th><th>Date</th><th>Issuer</th><th>Bill To / Paid To</th><th>Total</th><th>Created</th><th /></tr>
             </thead>
             <tbody>
               {rows.map(h => (

@@ -1,13 +1,17 @@
 // Invoices: types and helpers shared by the server and the dashboard. Keep free of server-only imports.
 
 /**
- * FROM mode = invoices our company issues (fixed orange template).
- * TO mode = daily records of payments received, grouped by date (issued by a saved Company profile).
+ * "from" = SALES: invoices our company issues to clients (orange template).
+ * "to" = VENDOR: payment vouchers our company issues for what it paid each vendor, one per vendor per day
+ * (teal template). The issuer is always one of our own company profiles; the vendor is the payee.
  */
 export type InvoiceMode = "from" | "to";
 
-/** sender = "Our Company" (FROM), client = "Bill To" (FROM), company = issuer of TO-mode records. */
-export type InvoicePartyKind = "sender" | "client" | "company";
+/**
+ * sender = "Our Company" (issuer in both modes), client = SALES "Bill To", vendor = VENDOR payee ("Paid To").
+ * company = older VENDOR issuer profiles (no longer used on the page; kept so saved rows still load).
+ */
+export type InvoicePartyKind = "sender" | "client" | "vendor" | "company";
 
 export interface InvoiceParty {
   id: number;
@@ -61,11 +65,13 @@ export interface DayPayment {
   amount: string;
 }
 
-/** One TO-mode record: every payment of one date, summed. */
+/** One VENDOR voucher: every payment to one vendor on one date, summed. */
 export interface DayRecord {
   number: string;
   date: string;
   description: string;
+  /** Paid To; null = the default vendor chosen on the page. */
+  vendorId: number | null;
   payments: DayPayment[];
 }
 

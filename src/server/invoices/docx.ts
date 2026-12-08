@@ -206,10 +206,11 @@ export async function fromInvoiceDocx(inv: FromInvoice): Promise<Buffer> {
 
 // ── TO: daily payments record (teal) ──────────────────────────────────
 
+/** VENDOR payment voucher: issued by our company, Paid To the vendor. */
 export interface DayDocument {
   company: InvoiceParty;
+  vendor: InvoiceParty;
   title: string;
-  receivedFrom: string;
   currency: string;
   number: string;
   date: string;
@@ -229,12 +230,12 @@ export async function dayRecordDocx(rec: DayDocument): Promise<Buffer> {
   const payments = table([
     new TableRow({ tableHeader: true, children: [
       cell([head("#", AlignmentType.CENTER)], w[0], { fill: t.accent, borders: allBorders(t.accent) }),
-      cell([head("PAYMENT WALLET", AlignmentType.LEFT)], w[1], { fill: t.accent, borders: allBorders(t.accent) }),
+      cell([head("DESCRIPTION", AlignmentType.LEFT)], w[1], { fill: t.accent, borders: allBorders(t.accent) }),
       cell([head(`AMOUNT${cur ? ` (${cur})` : ""}`, AlignmentType.RIGHT)], w[2], { fill: t.accent, borders: allBorders(t.accent) }),
     ] }),
     ...rec.payments.map((p, i) => new TableRow({ children: [
       cell([para([run(String(i + 1), t, { size: 18 })], { align: AlignmentType.CENTER, after: 0 })], w[0], body(i)),
-      cell([para([run(p.wallet || "—", t, { size: 18, font: "Consolas" })], { after: 0 })], w[1], body(i)),
+      cell([para([run(rec.description || "Payment", t, { size: 20 })], { after: 0 })], w[1], body(i)),
       cell([para([run(money(p.amount), t, { size: 20 })], { align: AlignmentType.RIGHT, after: 0 })], w[2], body(i)),
     ] })),
     new TableRow({ children: [
@@ -253,10 +254,10 @@ export async function dayRecordDocx(rec: DayDocument): Promise<Buffer> {
     spacer(160),
     header(rec.company, rec.title.toUpperCase(), t),
     divider(t),
-    twoBlocks("RECEIVED FROM", [para([run(rec.receivedFrom || "—", t, { bold: true, size: 22 })], { after: 0 })],
-      "RECORD DETAILS", [["Record No:", rec.number], ["Date:", displayDate(rec.date)], ["Payments:", String(rec.payments.length)]], t),
+    twoBlocks("PAID TO", [para([run(rec.vendor.name, t, { bold: true, size: 22 })], { after: 40 }), ...lines(rec.vendor.address, t, { size: 20 }),
+      ...(rec.vendor.contact ? [para([run(rec.vendor.contact, t, { size: 20, color: t.muted })], { after: 0 })] : [])],
+    "VOUCHER DETAILS", [["Voucher No:", rec.number], ["Date:", displayDate(rec.date)], ["Payments:", String(rec.payments.length)]], t),
     spacer(160),
-    ...(rec.description ? [para([run(rec.description, t, { size: 20, italics: true, color: t.muted })], { after: 200 })] : []),
     payments,
     ...walletBox,
   ], `${rec.company.name}${rec.company.contact ? `  ·  ${rec.company.contact}` : ""}`);
