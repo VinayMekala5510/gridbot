@@ -77,7 +77,7 @@ function sendFile(res: ServerResponse, fileName: string, contentType: string, da
 
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 // Invoices: logos and spreadsheets come as base64 inside JSON, so these routes accept larger bodies.
-const INVOICE_BODY = 12 * 1024 * 1024;
+const INVOICE_BODY = 25 * 1024 * 1024;
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u, "must be a date");
 const money = z.union([z.string(), z.number()]).transform(v => String(v).trim()).pipe(z.string().max(40));
 const partySchema = z.object({
@@ -113,17 +113,17 @@ const toSchema = z.object({
   })).max(500),
 });
 const salesUploadSchema = z.object({
-  fileName: z.string().max(200), data: z.string().max(11 * 1024 * 1024),
+  fileName: z.string().max(200), data: z.string().max(INVOICE_BODY),
   firstNumber: z.string().max(80).default(""), startDate: z.string().max(10).default(""),
   step: z.enum(["day", "month"]).default("day"), description: z.string().max(500).default(""),
   combine: z.boolean().default(false),
   clientId: z.number().int().positive().nullable().default(null),
 });
 const importSchema = z.object({
-  kind: z.enum(["sender", "client", "vendor"]), fileName: z.string().max(200), data: z.string().max(11 * 1024 * 1024),
+  kind: z.enum(["sender", "client", "vendor"]), fileName: z.string().max(200), data: z.string().max(INVOICE_BODY),
 });
 const uploadSchema = z.object({
-  fileName: z.string().max(200), data: z.string().max(11 * 1024 * 1024),
+  fileName: z.string().max(200), data: z.string().max(INVOICE_BODY),
   firstNumber: z.string().max(80).default(""), description: z.string().max(500).default(""),
   vendorId: z.number().int().positive().nullable().default(null),
 });

@@ -203,7 +203,7 @@ function groupRows(rows: SheetRow[], keyOf: (wallet: string) => string): { date:
   const groups = new Map<string, { date: string; key: string; rows: SheetRow[]; first: number }>();
   rows.forEach((r, i) => {
     const key = keyOf(r.wallet);
-    const id = `${r.date} ${key}`;
+    const id = `${r.date}|${key}`;
     const g = groups.get(id) ?? { date: r.date, key, rows: [], first: i };
     g.rows.push(r);
     groups.set(id, g);

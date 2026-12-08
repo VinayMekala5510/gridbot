@@ -31,6 +31,8 @@ function LinkTag({ linkedTo, partyId }: { linkedTo?: number | null; partyId: num
 /** Tab names: SALES = our outgoing invoices (FROM), VENDOR = uploaded payment records (TO). */
 const MODE_LABEL: Record<InvoiceMode, string> = { from: "SALES", to: "VENDOR" };
 const today = () => new Date().toISOString().slice(0, 10);
+/** Largest Excel/CSV upload: it travels base64-encoded (+33%), and the server and nginx accept 25 MB. */
+const MAX_UPLOAD = 18 * 1024 * 1024;
 const sum = (values: string[]) => values.reduce((s, v) => s + (Number(v) || 0), 0);
 
 /** Starts a browser download of a GET endpoint (the server answers with content-disposition: attachment). */
@@ -137,7 +139,7 @@ function BulkImport({ kind, reload, notify, onDone }: { kind: InvoicePartyKind; 
 
   async function upload(file: File | undefined) {
     if (!file) return;
-    if (file.size > 8 * 1024 * 1024) return notify("error", "The file must be 8 MB or smaller.");
+    if (file.size > MAX_UPLOAD) return notify("error", "The file must be 18 MB or smaller.");
     try {
       await send(file.name, (await readFile(file)).replace(/^data:[^,]*,/u, ""));
     } catch (err) {
@@ -400,7 +402,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   /** SALES sheet → replaces the table. Blank numbers/dates continue from the first row's number/date and the +1 Day/Month choice. */
   async function upload(file: File | undefined) {
     if (!file) return;
-    if (file.size > 8 * 1024 * 1024) return notify("error", "The file must be 8 MB or smaller.");
+    if (file.size > MAX_UPLOAD) return notify("error", "The file must be 18 MB or smaller.");
     setBusy(true);
     try {
       const data = (await readFile(file)).replace(/^data:[^,]*,/u, "");
@@ -559,7 +561,7 @@ const VOUCHER = { title: "Payment Voucher", currency: "USDT", firstNumber: "PV-0
 
 /** Uploads an Excel/CSV file chosen in a hidden file input and returns its name + base64 body. */
 async function fileBody(file: File): Promise<{ fileName: string; data: string }> {
-  if (file.size > 8 * 1024 * 1024) throw new Error("The file must be 8 MB or smaller.");
+  if (file.size > MAX_UPLOAD) throw new Error("The file must be 18 MB or smaller.");
   return { fileName: file.name, data: (await readFile(file)).replace(/^data:[^,]*,/u, "") };
 }
 
