@@ -1,5 +1,5 @@
 import type { RecoveryLot } from "../../shared/types";
-import type { InvoiceHistoryRow, InvoiceParty, InvoicePartyKind, InvoiceWallet } from "../../shared/invoices";
+import type { InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceWallet, WalletLink } from "../../shared/invoices";
 import type { BasketKind, BasketReason, BotConfig, Direction, BotStatus, ExchangeId, OrderRole, OrderStatus, Side } from "../../shared/types";
 
 export interface AccountRecord {
@@ -185,8 +185,8 @@ export interface Store {
   // Invoices
   listInvoiceParties(kind: InvoicePartyKind): Promise<InvoiceParty[]>;
   getInvoiceParty(id: number): Promise<InvoiceParty | null>;
-  /** Creates (no id) or updates a party; logo undefined keeps the current logo. */
-  saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null }): Promise<InvoiceParty>;
+  /** Creates (no id) or updates a party; logo / prefix undefined keep the current value. */
+  saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null; prefix?: string }): Promise<InvoiceParty>;
   deleteInvoiceParty(id: number): Promise<void>;
   listInvoiceWallets(): Promise<InvoiceWallet[]>;
   saveInvoiceWallet(w: { id?: number; label: string; address: string }): Promise<InvoiceWallet>;
@@ -196,6 +196,11 @@ export interface Store {
   listInvoices(limit: number): Promise<InvoiceHistoryRow[]>;
   getInvoiceFile(id: number): Promise<{ fileName: string; docx: Buffer } | null>;
   listInvoiceFiles(batchId: string): Promise<{ fileName: string; docx: Buffer }[]>;
+  /** Every document number issued in one mode (for the shortcut counters). */
+  listInvoiceNumbers(mode: InvoiceMode): Promise<string[]>;
+  listWalletLinks(kind: WalletLink["kind"]): Promise<WalletLink[]>;
+  /** Creates or replaces the link of (kind, wallet). */
+  saveWalletLink(link: WalletLink): Promise<void>;
 }
 
 export interface AlertRecord {

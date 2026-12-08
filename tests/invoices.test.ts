@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import JSZip from "jszip";
-import { addDays, addMonths, displayDate, incrementNumber, isIsoDate } from "../src/shared/invoices";
+import { addDays, addMonths, cleanPrefix, displayDate, incrementNumber, isIsoDate, nextCounters, numberRows, prefixNumber } from "../src/shared/invoices";
 import { dayRecordDocx, fromInvoiceDocx } from "../src/server/invoices/docx";
 import { InvoiceError, InvoiceService } from "../src/server/invoices/service";
 import {
@@ -160,8 +160,8 @@ test("invoice sheets: only Date, Amount and Wallet Address are read", () => {
 test("SALES: one invoice per day (summed) or per row, numbers from the page", () => {
   const combined = rowsToSales(readCsv(NOISY), fill, true);
   assert.deepEqual(combined.rows, [
-    { number: "INV-0100", date: "2026-12-01", description: "Advertising Services", amount: "1250.5", wallet: "walletA" },
-    { number: "INV-0101", date: "2026-12-02", description: "Advertising Services", amount: "400", wallet: "walletB" },
+    { number: "INV-0100", date: "2026-12-01", description: "Advertising Services", amount: "1250.5", wallet: "walletA", key: "" },
+    { number: "INV-0101", date: "2026-12-02", description: "Advertising Services", amount: "400", wallet: "walletB", key: "" },
   ]);
   // The sheet's Invoice Number / Client columns were ignored.
   const perRow = rowsToSales(readCsv(NOISY), fill, false);
@@ -190,7 +190,7 @@ test("VENDOR: one voucher per date, extra columns ignored", () => {
 test("company lists: only Company Name and Address are read", () => {
   const csv = "ID,Company Name,Email,Address,Name,Phone\n1,Acme Ltd.,a@acme.com,1 Main St,IGNORED,555\n2,,x@y.z,No name,Also ignored,\n";
   const { rows, warnings } = rowsToParties(readCsv(csv));
-  assert.deepEqual(rows, [{ name: "Acme Ltd.", address: "1 Main St" }]);
+  assert.deepEqual(rows, [{ name: "Acme Ltd.", address: "1 Main St", prefix: "" }]);
   assert.equal(warnings.length, 1);
   // "Name" or "Company" alone is not the Company Name header.
   assert.throws(() => rowsToParties(readCsv("Name,Address\nAcme,1 Main St")), /"Company Name"/u);
@@ -260,4 +260,90 @@ test("service: clear all vendors keeps generated vouchers and other profiles", a
   // A fresh list can be uploaded afterwards.
   const again = await inv.importParties("vendor", "v.csv", Buffer.from("Company Name,Address\nVendor C,3 Road\n").toString("base64"));
   assert.equal(again.added, 1);
+});
+
+test("shortcut numbering helpers", () => {
+  assert.equal(cleanPrefix(" idmg- "), "IDMG");
+  assert.equal(prefixNumber("IDMG", 3), "IDMG-003");
+  assert.equal(prefixNumber("IDMG", 1234), "IDMG-1234");
+  assert.deepEqual(nextCounters(["IDMG-001", "idmg-002", "ABC-007", "INV-2026/084", "PV-0009"]), { IDMG: 3, ABC: 8, PV: 10 });
+  const prefix = (id: number | null) => (id === 1 ? "IDMG" : id === 2 ? "ABC" : "");
+  assert.deepEqual(numberRows([1, 2, null, 1, null, 2], prefix, { IDMG: 3 }, "PV-0001"),
+    ["IDMG-003", "ABC-001", "PV-0001", "IDMG-004", "PV-0002", "ABC-002"]);
+});
+
+const b64 = (s: string) => Buffer.from(s).toString("base64");
+
+test("VENDOR: wallets remember their vendor and each shortcut sequence continues across uploads", async () => {
+  const inv = new InvoiceService(new MemoryStore());
+  const company = (await inv.setup()).parties.sender[0].id;
+  const imp = await inv.importParties("vendor", "v.csv", b64("Company Name,Address,Shortcut\nIdlemine Gaming Company,1 Road,IDMG\nAbc Media,2 Road,abc\nPlain Vendor,3 Road,\n"));
+  assert.equal(imp.added, 3);
+  const vendors = (await inv.setup()).parties.vendor;
+  const [idmg, abc, plain] = vendors;
+  assert.deepEqual(vendors.map(v => v.prefix), ["IDMG", "ABC", ""]);
+  const gen = (vendorId: number, days: Parameters<InvoiceService["generateTo"]>[0]["days"]) =>
+    inv.generateTo({ companyId: company, vendorId, title: "Payment Voucher", currency: "USDT", days });
+
+  // 1st upload: every wallet is new → "Paid to" (IDMG), numbers IDMG-001, IDMG-002.
+  const first = await inv.parseUpload("p.csv", b64("Date,Amount,Wallet Address\n01-12-2026,100,W1\n01-12-2026,50,W2\n02-12-2026,30,W1\n"), "PV-0001", "", idmg.id);
+  assert.deepEqual(first.days.map(d => [d.number, d.vendorId, d.linkedTo]), [["IDMG-001", null, null], ["IDMG-002", null, null]]);
+  assert.equal(first.remembered, 0);
+  await gen(idmg.id, first.days);
+
+  // Next month, "Paid to" = ABC: W1 is remembered as IDMG (continues at 003), new W3 starts ABC-001.
+  const second = await inv.parseUpload("p.csv", b64("Date,Amount,Wallet Address\n05-01-2027,10,W1\n05-01-2027,20,W3\n"), "PV-0001", "", abc.id);
+  assert.deepEqual(second.days.map(d => [d.number, d.vendorId, dayWallets(d).join()]), [["IDMG-003", idmg.id, "W1"], ["ABC-001", null, "W3"]]);
+  assert.equal(second.remembered, 1);
+  await gen(abc.id, second.days);
+  assert.deepEqual((await inv.setup()).counters.to, { IDMG: 4, ABC: 2 });
+
+  // Changing W1 to ABC in the preview moves its link.
+  const third = await inv.parseUpload("p.csv", b64("Date,Amount,Wallet Address\n06-01-2027,10,W1\n"), "", "", abc.id);
+  assert.deepEqual(third.days.map(d => [d.number, d.linkedTo]), [["IDMG-004", idmg.id]]);
+  await gen(abc.id, [{ ...third.days[0], vendorId: abc.id, number: "ABC-002" }]);
+  const fourth = await inv.parseUpload("p.csv", b64("Date,Amount,Wallet Address\n07-01-2027,10,W1\n"), "", "", idmg.id);
+  assert.deepEqual(fourth.days.map(d => [d.number, d.vendorId]), [["ABC-003", abc.id]]);
+
+  // An issued shortcut number is never reused.
+  await assert.rejects(gen(idmg.id, [{ number: "IDMG-001", date: "2027-01-08", description: "x", vendorId: null, payments: [{ wallet: "W9", amount: "1" }] }]),
+    /IDMG-001 was already issued — the next free number for Idlemine Gaming Company is IDMG-004/u);
+
+  // No shortcut → the page's default numbering.
+  const fifth = await inv.parseUpload("p.csv", b64("Date,Amount,Wallet Address\n08-01-2027,10,W7\n"), "PV-0001", "", plain.id);
+  assert.deepEqual(fifth.days.map(d => d.number), ["PV-0001"]);
+
+  // Clear all + upload the same names again: links and sequences come back.
+  await inv.clearVendors();
+  await inv.importParties("vendor", "v.csv", b64("Company Name,Address,Prefix\nIdlemine Gaming Company,1 Road,IDMG\nAbc Media,2 Road,ABC\n"));
+  const back = await inv.parseUpload("p.csv", b64("Date,Amount,Wallet Address\n09-01-2027,10,W2\n09-01-2027,10,W1\n"), "", "", null);
+  const newIds = (await inv.setup()).parties.vendor;
+  assert.deepEqual(back.days.map(d => [d.number, d.vendorId]), [["IDMG-004", newIds[0].id], ["ABC-003", newIds[1].id]]);
+});
+
+test("SALES: wallets remember their client and per-client invoice sequences", async () => {
+  const inv = new InvoiceService(new MemoryStore());
+  const setup = await inv.setup();
+  await inv.importParties("client", "c.csv", b64("Company Name,Address,Shortcut\n7searchppc,,7SP\nBeta Ads,1 Lane,BETA\n"));
+  const [seven, beta] = (await inv.setup()).parties.client;
+  assert.equal(seven.address, "29079 Whitegate Highland, CA 92346");
+  const sheet = "Date,Amount,Wallet Address\n01-12-2026,100,WA\n01-12-2026,50,WA\n02-12-2026,70,WA\n";
+  const first = await inv.parseSales("s.csv", b64(sheet), { ...fill, combine: true, clientId: beta.id });
+  assert.deepEqual(first.rows.map(r => [r.number, r.amount, r.clientId]), [["BETA-001", "150", null], ["BETA-002", "70", null]]);
+  await inv.generateFrom({ senderId: setup.parties.sender[0].id, clientId: beta.id, rows: first.rows });
+  // Later, with another Bill To selected: WA is still Beta Ads and continues at 003.
+  const later = await inv.parseSales("s.csv", b64("Date,Amount,Wallet Address\n05-01-2027,10,WA\n05-01-2027,20,WB\n"), { ...fill, combine: true, clientId: seven.id });
+  assert.deepEqual(later.rows.map(r => [r.number, r.amount, r.clientId]), [["BETA-003", "10", beta.id], ["7SP-001", "20", null]]);
+  assert.equal(later.remembered, 1);
+});
+
+test("shortcut import: blank keeps the saved one, a taken one is refused", async () => {
+  const inv = new InvoiceService(new MemoryStore());
+  await inv.importParties("vendor", "v.csv", b64("Company Name,Shortcut\nA Co,AAA\nB Co,BBB\n"));
+  const r = await inv.importParties("vendor", "v.csv", b64("Company Name,Shortcut\nA Co,\nB Co,AAA\n"));
+  assert.ok(r.warnings.some(w => w.includes("AAA is already used by A Co")));
+  assert.deepEqual((await inv.setup()).parties.vendor.map(v => v.prefix), ["AAA", "BBB"]);
+  const [a] = (await inv.setup()).parties.vendor;
+  await assert.rejects(inv.saveParty({ kind: "vendor", name: "C Co", address: "", contact: "", prefix: "aaa" }), /AAA is already used by A Co/u);
+  assert.equal((await inv.saveParty({ ...a, prefix: "aaa1" })).prefix, "AAA1");
 });

@@ -87,6 +87,7 @@ const partySchema = z.object({
   address: z.string().max(500).default(""),
   contact: z.string().max(200).default(""),
   logo: z.string().max(2_000_000).nullable().optional(),
+  prefix: z.string().max(20).optional(),
 });
 const walletSchema = z.object({ id: z.number().int().positive().optional(), label: z.string().max(40), address: z.string().max(200) });
 const fromSchema = z.object({
@@ -116,6 +117,7 @@ const salesUploadSchema = z.object({
   firstNumber: z.string().max(80).default(""), startDate: z.string().max(10).default(""),
   step: z.enum(["day", "month"]).default("day"), description: z.string().max(500).default(""),
   combine: z.boolean().default(false),
+  clientId: z.number().int().positive().nullable().default(null),
 });
 const importSchema = z.object({
   kind: z.enum(["sender", "client", "vendor"]), fileName: z.string().max(200), data: z.string().max(11 * 1024 * 1024),
@@ -123,6 +125,7 @@ const importSchema = z.object({
 const uploadSchema = z.object({
   fileName: z.string().max(200), data: z.string().max(11 * 1024 * 1024),
   firstNumber: z.string().max(80).default(""), description: z.string().max(500).default(""),
+  vendorId: z.number().int().positive().nullable().default(null),
 });
 
 async function readJson(req: IncomingMessage, max = MAX_BODY): Promise<unknown> {
@@ -329,7 +332,7 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
         }
         if (method === "POST" && path === "/api/invoices/parse") {
           const body = parse(uploadSchema, await readJson(req, INVOICE_BODY));
-          return send(res, 200, await inv.parseUpload(body.fileName, body.data, body.firstNumber, body.description)), true;
+          return send(res, 200, await inv.parseUpload(body.fileName, body.data, body.firstNumber, body.description, body.vendorId)), true;
         }
         if (method === "POST" && path === "/api/invoices/generate") {
           const raw = await readJson(req, INVOICE_BODY) as { mode?: string };

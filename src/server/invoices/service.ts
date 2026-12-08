@@ -2,8 +2,8 @@
 import { randomBytes } from "node:crypto";
 import Decimal from "decimal.js";
 import JSZip from "jszip";
-import { isIsoDate } from "../../shared/invoices";
-import type { DayRecord, FromRow, InvoiceHistoryRow, InvoiceParty, InvoicePartyKind, InvoiceSetup } from "../../shared/invoices";
+import { cleanPrefix, isIsoDate, nextCounters, numberRows, prefixNumber } from "../../shared/invoices";
+import type { DayRecord, FromRow, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, WalletLink } from "../../shared/invoices";
 import type { Store } from "../store/types";
 import { dayRecordDocx, fromInvoiceDocx, readLogo } from "./docx";
 import {
@@ -13,6 +13,10 @@ import {
 import type { SalesFill } from "./sheet";
 
 export class InvoiceError extends Error {}
+
+/** Shortcut of a party id (null = the page's default party). */
+const partyPrefix = (parties: InvoiceParty[], fallbackId: number | null) => (id: number | null) =>
+  parties.find(p => p.id === (id ?? fallbackId))?.prefix ?? "";
 
 /** Profiles created the first time the Invoices page is used (all editable). */
 const DEFAULT_PARTIES: { kind: InvoicePartyKind; name: string; address: string; contact: string }[] = [
@@ -59,12 +63,65 @@ export class InvoiceService {
         company: await this.store.listInvoiceParties("company"),
       },
       wallets: await this.store.listInvoiceWallets(),
+      counters: { from: await this.counters("from"), to: await this.counters("to") },
     };
   }
 
-  async saveParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null }): Promise<InvoiceParty> {
+  /** Next number per shortcut, continuing from every document already generated in that mode. */
+  async counters(mode: InvoiceMode): Promise<Record<string, number>> {
+    return nextCounters(await this.store.listInvoiceNumbers(mode));
+  }
+
+  /**
+   * Saved Wallet Address → party links of one kind, resolved to the live profile: by id, or — when that
+   * profile was deleted — by the same name uploaded again.
+   */
+  private async links(kind: WalletLink["kind"], parties: InvoiceParty[]): Promise<Map<string, InvoiceParty>> {
+    const byId = new Map(parties.map(p => [p.id, p]));
+    const byName = new Map(parties.map(p => [p.name.trim().toLowerCase(), p]));
+    const out = new Map<string, InvoiceParty>();
+    for (const l of await this.store.listWalletLinks(kind)) {
+      const p = byId.get(l.partyId) ?? byName.get(l.partyName.trim().toLowerCase());
+      if (p) out.set(l.wallet, p);
+    }
+    return out;
+  }
+
+  /** Remembers wallet → party for future uploads (a changed party replaces the old link). */
+  private async remember(kind: WalletLink["kind"], pairs: { wallet: string; party: InvoiceParty }[]) {
+    const done = new Set<string>();
+    for (const { wallet, party } of pairs) {
+      const w = wallet.trim();
+      if (!w || done.has(w)) continue;
+      done.add(w);
+      await this.store.saveWalletLink({ kind, wallet: w.slice(0, 200), partyId: party.id, partyName: party.name });
+    }
+  }
+
+  /** Refuses a shortcut number that was already issued (the sequence must never repeat). */
+  private async checkIssued(mode: InvoiceMode, rows: { number: string; party: InvoiceParty }[]) {
+    const prefixed = rows.filter(r => r.party.prefix);
+    if (!prefixed.length) return;
+    const issued = new Set((await this.store.listInvoiceNumbers(mode)).map(n => n.trim().toUpperCase()));
+    const next = nextCounters([...issued]);
+    for (const r of prefixed) {
+      if (issued.has(r.number.toUpperCase())) {
+        throw new InvoiceError(`${r.number} was already issued — the next free number for ${r.party.name} is ${prefixNumber(r.party.prefix, next[r.party.prefix] ?? 1)}`);
+      }
+    }
+  }
+
+  /** A shortcut may belong to one profile of a kind only (it names that profile's number sequence). */
+  private async prefixOwner(kind: InvoicePartyKind, prefix: string, exceptId?: number): Promise<InvoiceParty | undefined> {
+    return (await this.store.listInvoiceParties(kind)).find(p => p.prefix === prefix && p.id !== exceptId);
+  }
+
+  async saveParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null; prefix?: string }): Promise<InvoiceParty> {
     const name = p.name.trim();
     if (!name) throw new InvoiceError("Company name is required");
+    const prefix = p.prefix === undefined ? undefined : cleanPrefix(p.prefix);
+    const owner = prefix ? await this.prefixOwner(p.kind, prefix, p.id) : undefined;
+    if (owner) throw new InvoiceError(`Shortcut ${prefix} is already used by ${owner.name}`);
     if (p.logo) {
       if (!readLogo(p.logo)) throw new InvoiceError("The logo must be a PNG or JPEG image");
       if (p.logo.length > MAX_LOGO_BYTES * 1.4) throw new InvoiceError("The logo is too large (1 MB at most)");
@@ -73,7 +130,7 @@ export class InvoiceService {
       const old = await this.store.getInvoiceParty(p.id);
       if (!old || old.kind !== p.kind) throw new InvoiceError("Profile not found");
     }
-    return this.store.saveInvoiceParty({ ...p, name, address: p.address.trim(), contact: p.contact.trim() });
+    return this.store.saveInvoiceParty({ ...p, name, prefix, address: p.address.trim(), contact: p.contact.trim() });
   }
 
   async deleteParty(id: number): Promise<void> {
@@ -105,13 +162,20 @@ export class InvoiceService {
    * VENDOR upload → one voucher per date (amounts summed), numbered from `firstNumber`. Only the Date,
    * Amount and Wallet Address columns are read; every voucher is Paid To the vendor selected on the page.
    */
-  async parseUpload(fileName: string, base64: string, firstNumber: string, description: string) {
+  async parseUpload(fileName: string, base64: string, firstNumber: string, description: string, vendorId: number | null = null) {
     const data = Buffer.from(base64, "base64");
     if (!data.length) throw new InvoiceError("The file is empty");
     const { rows, warnings } = await this.sheet(() => readUpload(fileName, data));
-    const days = groupByDate(rows, firstNumber.trim(), description.trim() || "Advertising Services")
-      .map(g => ({ ...g, vendorId: null, total: dayTotal(g), wallets: dayWallets(g) }));
-    return { days, rows: rows.length, warnings };
+    const vendors = await this.store.listInvoiceParties("vendor");
+    const linked = await this.links("vendor", vendors);
+    // A remembered wallet goes to its vendor; new wallets go to "Paid to" (vendorId null = follow the page choice).
+    const groups = groupByDate(rows, "", description.trim() || "Advertising Services", w => String(linked.get(w.trim())?.id ?? ""));
+    const ids = groups.map(g => (g.key ? Number(g.key) : null));
+    const numbers = numberRows(ids, partyPrefix(vendors, vendorId), await this.counters("to"), firstNumber);
+    const days = groups.map(({ key: _k, ...g }, i) => ({
+      ...g, number: numbers[i], vendorId: ids[i], linkedTo: ids[i], total: dayTotal(g), wallets: dayWallets(g),
+    }));
+    return { days, rows: rows.length, remembered: days.filter(d => d.linkedTo).length, warnings };
   }
 
   sample(kind: "vendor" | "sales" | "parties" = "vendor"): Promise<Buffer> {
@@ -123,10 +187,15 @@ export class InvoiceService {
    * is billed to the Bill To selected on the page. Wallets are matched by address (or by label when exactly
    * one wallet has it); a new address is saved as a wallet.
    */
-  async parseSales(fileName: string, base64: string, fill: SalesFill) {
+  async parseSales(fileName: string, base64: string, fill: SalesFill & { clientId?: number | null }) {
     const data = Buffer.from(base64, "base64");
     if (!data.length) throw new InvoiceError("The file is empty");
-    const { rows, warnings } = await this.sheet(async () => rowsToSales(await readTable(fileName, data), fill, fill.combine ?? false));
+    const clients = await this.store.listInvoiceParties("client");
+    const linked = await this.links("client", clients);
+    const keyOf = (w: string) => String(linked.get(w.trim())?.id ?? "");
+    const { rows, warnings } = await this.sheet(async () => rowsToSales(await readTable(fileName, data), fill, fill.combine ?? false, keyOf));
+    const ids = rows.map(r => (r.key ? Number(r.key) : null));
+    const numbers = numberRows(ids, partyPrefix(clients, fill.clientId ?? null), await this.counters("from"), fill.firstNumber.trim() || "INV-0001");
     const wallets = await this.store.listInvoiceWallets();
     let addedWallets = 0;
     const out: FromRow[] = [];
@@ -142,10 +211,11 @@ export class InvoiceService {
         }
         walletId = w.id;
       }
-      out.push({ number: r.number, date: r.date, description: r.description, amount: r.amount, walletId, clientId: null });
+      const i = out.length;
+      out.push({ number: numbers[i], date: r.date, description: r.description, amount: r.amount, walletId, clientId: ids[i], linkedTo: ids[i] });
     }
     if (addedWallets) warnings.unshift(`Saved ${addedWallets} new payment wallet${addedWallets === 1 ? "" : "s"} from the sheet.`);
-    return { rows: out, warnings };
+    return { rows: out, remembered: out.filter(r => r.linkedTo).length, warnings };
   }
 
   /**
@@ -160,14 +230,20 @@ export class InvoiceService {
     let added = 0, updated = 0, unchanged = 0;
     for (const r of rows) {
       const old = saved.find(p => p.name.trim().toLowerCase() === r.name.toLowerCase());
+      let prefix = r.prefix || old?.prefix || "";
+      const owner = prefix ? saved.find(p => p.prefix === prefix && p !== old) : undefined;
+      if (owner) {
+        warnings.push(`${r.name}: shortcut ${prefix} is already used by ${owner.name} — not set`);
+        prefix = old?.prefix ?? "";
+      }
       if (old) {
         const address = r.address || old.address;
-        if (address === old.address) { unchanged++; continue; }
-        const p = await this.store.saveInvoiceParty({ id: old.id, kind, name: old.name, address, contact: old.contact });
+        if (address === old.address && prefix === old.prefix) { unchanged++; continue; }
+        const p = await this.store.saveInvoiceParty({ id: old.id, kind, name: old.name, address, contact: old.contact, prefix });
         saved[saved.indexOf(old)] = p;
         updated++;
       } else {
-        saved.push(await this.store.saveInvoiceParty({ kind, name: r.name, address: r.address, contact: "", logo: null }));
+        saved.push(await this.store.saveInvoiceParty({ kind, name: r.name, address: r.address, contact: "", logo: null, prefix }));
         added++;
       }
     }
@@ -200,6 +276,7 @@ export class InvoiceService {
       if (!client) throw new InvoiceError(`${n}: the selected Bill To client no longer exists`);
       return { ...r, client, description: r.description.trim(), amount: positive(`${n}: amount`, r.amount), wallet: wallet ?? null };
     });
+    await this.checkIssued("from", prepared.map(r => ({ number: r.number, party: r.client })));
     const batchId = this.batchId();
     const out: InvoiceHistoryRow[] = [];
     for (const r of prepared) {
@@ -209,6 +286,7 @@ export class InvoiceService {
         description: r.description, total: r.amount, fileName: `Invoice_${safe(r.number)}_${r.date}.docx`, docx,
       }));
     }
+    await this.remember("client", prepared.filter(r => r.wallet).map(r => ({ wallet: r.wallet!.address, party: r.client })));
     return { batchId, invoices: out };
   }
 
@@ -226,6 +304,7 @@ export class InvoiceService {
       if (!payments.length) throw new InvoiceError(`${n}: has no payments`);
       return { ...d, vendor, description: d.description.trim(), payments };
     });
+    await this.checkIssued("to", prepared.map(d => ({ number: d.number, party: d.vendor })));
     const batchId = this.batchId();
     const out: InvoiceHistoryRow[] = [];
     const title = input.title.trim() || "Payment Voucher";
@@ -240,6 +319,7 @@ export class InvoiceService {
         description: d.description || title, total, fileName: `${safe(title)}_${safe(d.number)}_${safe(d.vendor.name)}_${d.date}.docx`, docx,
       }));
     }
+    await this.remember("vendor", prepared.flatMap(d => d.payments.map(p => ({ wallet: p.wallet, party: d.vendor }))));
     return { batchId, invoices: out };
   }
 

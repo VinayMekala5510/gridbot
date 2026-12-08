@@ -1,6 +1,6 @@
 import Decimal from "decimal.js";
 import type { BotConfig, BotStatus, OrderStatus } from "../../shared/types";
-import type { InvoiceHistoryRow, InvoiceParty, InvoicePartyKind, InvoiceWallet } from "../../shared/invoices";
+import type { InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceWallet, WalletLink } from "../../shared/invoices";
 import type {
   AccountRecord, AlertRecord, BasketPatch, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
   OrderPatch, OrderRecord, RoundtripRecord, Store,
@@ -32,16 +32,16 @@ export class MemoryStore implements Store {
     const { deleted: _d, ...rest } = p;
     return { ...rest };
   }
-  async saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null }) {
+  async saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null; prefix?: string }) {
     const old = p.id ? this.invoiceParties.find(x => x.id === p.id && !x.deleted) : undefined;
     if (p.id && !old) throw new Error("Profile not found");
     let id: number;
     if (old) {
-      Object.assign(old, { name: p.name, address: p.address, contact: p.contact, logo: p.logo === undefined ? old.logo : p.logo });
+      Object.assign(old, { name: p.name, address: p.address, contact: p.contact, logo: p.logo === undefined ? old.logo : p.logo, prefix: p.prefix === undefined ? old.prefix : p.prefix });
       id = old.id;
     } else {
       id = ++this.seq;
-      this.invoiceParties.push({ id, kind: p.kind, name: p.name, address: p.address, contact: p.contact, logo: p.logo ?? null, createdAt: Date.now() });
+      this.invoiceParties.push({ id, kind: p.kind, name: p.name, address: p.address, contact: p.contact, prefix: p.prefix ?? "", logo: p.logo ?? null, createdAt: Date.now() });
     }
     return (await this.getInvoiceParty(id))!;
   }
@@ -71,6 +71,13 @@ export class MemoryStore implements Store {
   }
   async listInvoiceFiles(batchId: string) {
     return this.invoices.filter(x => x.batchId === batchId).map(i => ({ fileName: i.fileName, docx: i.docx }));
+  }
+  async listInvoiceNumbers(mode: InvoiceMode) { return this.invoices.filter(x => x.mode === mode).map(x => x.number); }
+  walletLinks: WalletLink[] = [];
+  async listWalletLinks(kind: WalletLink["kind"]) { return this.walletLinks.filter(l => l.kind === kind).map(l => ({ ...l })); }
+  async saveWalletLink(link: WalletLink) {
+    this.walletLinks = this.walletLinks.filter(l => !(l.kind === link.kind && l.wallet === link.wallet));
+    this.walletLinks.push({ ...link });
   }
 
   async createAccount(a: Omit<AccountRecord, "id" | "createdAt">) {

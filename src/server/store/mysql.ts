@@ -1,7 +1,7 @@
 import Decimal from "decimal.js";
 import mysql, { type Pool, type RowDataPacket, type ResultSetHeader } from "mysql2/promise";
 import type { BotConfig, BotStatus, OrderStatus, RecoveryLot } from "../../shared/types";
-import type { InvoiceHistoryRow, InvoiceParty, InvoicePartyKind } from "../../shared/invoices";
+import type { InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, WalletLink } from "../../shared/invoices";
 import type {
   AccountRecord, AlertRecord, BasketPatch, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
   OrderPatch, OrderRecord, RoundtripRecord, Store,
@@ -167,6 +167,15 @@ const SCHEMA = [
     created_at DATETIME(3) NOT NULL,
     KEY idx_invoices_batch (batch_id)
   ) ENGINE=InnoDB`,
+  `CREATE TABLE IF NOT EXISTS invoice_wallet_links (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    kind VARCHAR(10) NOT NULL,
+    wallet VARCHAR(200) NOT NULL,
+    party_id INT NOT NULL,
+    party_name VARCHAR(200) NOT NULL,
+    updated_at DATETIME(3) NOT NULL,
+    UNIQUE KEY uq_wallet_links (kind, wallet)
+  ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS app_settings (
     name VARCHAR(100) PRIMARY KEY,
     value TEXT NOT NULL,
@@ -177,6 +186,7 @@ const SCHEMA = [
 /** Columns added after the first release; created on start-up when missing. */
 const ADDED_COLUMNS: { table: string; column: string; ddl: string }[] = [
   { table: "bots", column: "grid_model", ddl: "VARCHAR(20) NOT NULL DEFAULT 'step-grid'" },
+  { table: "invoice_parties", column: "prefix", ddl: "VARCHAR(20) NOT NULL DEFAULT ''" },
   { table: "bots", column: "total_distance", ddl: "DECIMAL(38,18) NULL" },
   { table: "bots", column: "basket_distance", ddl: "DECIMAL(38,18) NULL" },
   { table: "bots", column: "squareoff_pnl", ddl: "DECIMAL(38,18) NOT NULL DEFAULT 0" },
@@ -518,7 +528,7 @@ export class MysqlStore implements Store {
   private partyFromRow(r: Row): InvoiceParty {
     return {
       id: Number(r.id), kind: r.kind as InvoicePartyKind, name: String(r.name), address: String(r.address),
-      contact: String(r.contact), logo: r.logo === null || r.logo === undefined ? null : String(r.logo), createdAt: ms(r.created_at),
+      contact: String(r.contact), prefix: r.prefix == null ? "" : String(r.prefix), logo: r.logo === null || r.logo === undefined ? null : String(r.logo), createdAt: ms(r.created_at),
     };
   }
   async listInvoiceParties(kind: InvoicePartyKind) {
@@ -529,7 +539,7 @@ export class MysqlStore implements Store {
     const [rows] = await this.pool.execute<Row[]>("SELECT * FROM invoice_parties WHERE id = ? AND deleted_at IS NULL", [id]);
     return rows[0] ? this.partyFromRow(rows[0]) : null;
   }
-  async saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null }) {
+  async saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null; prefix?: string }) {
     let id = p.id;
     if (id) {
       if (p.logo === undefined) {
@@ -539,10 +549,11 @@ export class MysqlStore implements Store {
         await this.pool.execute("UPDATE invoice_parties SET name = ?, address = ?, contact = ?, logo = ? WHERE id = ? AND deleted_at IS NULL",
           [p.name, p.address, p.contact, p.logo, id]);
       }
+      if (p.prefix !== undefined) await this.pool.execute("UPDATE invoice_parties SET prefix = ? WHERE id = ? AND deleted_at IS NULL", [p.prefix, id]);
     } else {
       const [res] = await this.pool.execute<ResultSetHeader>(
-        "INSERT INTO invoice_parties (kind, name, address, contact, logo, created_at) VALUES (?,?,?,?,?,?)",
-        [p.kind, p.name, p.address, p.contact, p.logo ?? null, new Date()]);
+        "INSERT INTO invoice_parties (kind, name, address, contact, prefix, logo, created_at) VALUES (?,?,?,?,?,?,?)",
+        [p.kind, p.name, p.address, p.contact, p.prefix ?? "", p.logo ?? null, new Date()]);
       id = res.insertId;
     }
     const saved = await this.getInvoiceParty(id);
@@ -595,6 +606,19 @@ export class MysqlStore implements Store {
   async getInvoiceFile(id: number) {
     const [rows] = await this.pool.execute<Row[]>("SELECT file_name, docx FROM invoices WHERE id = ?", [id]);
     return rows[0] ? { fileName: String(rows[0].file_name), docx: rows[0].docx as Buffer } : null;
+  }
+  async listInvoiceNumbers(mode: InvoiceMode) {
+    const [rows] = await this.pool.execute<Row[]>("SELECT number FROM invoices WHERE mode = ?", [mode]);
+    return rows.map(r => String(r.number));
+  }
+  async listWalletLinks(kind: WalletLink["kind"]) {
+    const [rows] = await this.pool.execute<Row[]>("SELECT kind, wallet, party_id, party_name FROM invoice_wallet_links WHERE kind = ?", [kind]);
+    return rows.map(r => ({ kind: r.kind as WalletLink["kind"], wallet: String(r.wallet), partyId: Number(r.party_id), partyName: String(r.party_name) }));
+  }
+  async saveWalletLink(l: WalletLink) {
+    await this.pool.execute(
+      "INSERT INTO invoice_wallet_links (kind, wallet, party_id, party_name, updated_at) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE party_id = VALUES(party_id), party_name = VALUES(party_name), updated_at = VALUES(updated_at)",
+      [l.kind, l.wallet, l.partyId, l.partyName, new Date()]);
   }
   async listInvoiceFiles(batchId: string) {
     const [rows] = await this.pool.execute<Row[]>("SELECT file_name, docx FROM invoices WHERE batch_id = ? ORDER BY id", [batchId]);

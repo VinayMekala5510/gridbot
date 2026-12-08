@@ -1,11 +1,11 @@
 // Spreadsheet uploads for Invoices (.xlsx, .csv or text pasted from Excel). Columns are picked ONLY by
 // their exact header text (case and extra spaces ignored); every other column in the file is ignored.
 // - Invoice data (SALES and VENDOR): Date, Amount, and Wallet Address (or Payment Wallet).
-// - Company / client lists: Company Name, Address.
+// - Company / client lists: Company Name, Address, and Shortcut (or Prefix) for document numbers.
 // Also writes the sample .xlsx files.
 import Decimal from "decimal.js";
 import JSZip from "jszip";
-import { addDays, addMonths, incrementNumber, isIsoDate } from "../../shared/invoices";
+import { cleanPrefix, incrementNumber, isIsoDate } from "../../shared/invoices";
 
 /** One payment row of an invoice sheet. */
 export interface SheetRow { date: string; wallet: string; amount: string }
@@ -16,7 +16,7 @@ const norm = (h: string) => h.replace(/\s+/gu, " ").trim().toLowerCase();
 /** Exact header names read from invoice sheets. */
 export const INVOICE_HEADERS = { date: ["date"], amount: ["amount"], wallet: ["wallet address", "payment wallet"] } as const;
 /** Exact header names read from company / client lists. */
-export const PARTY_HEADERS = { name: ["company name"], address: ["address"] } as const;
+export const PARTY_HEADERS = { name: ["company name"], address: ["address"], prefix: ["shortcut", "prefix"] } as const;
 
 /**
  * Finds each wanted column by exact header in the first row. Throws when a required one is missing,
@@ -188,15 +188,27 @@ export interface VendorDay {
  * One voucher per date, oldest first, payments in file order. Voucher numbers start at `firstNumber`
  * (blank = left for the user to fill in) and go up by 1 per voucher.
  */
-export function groupByDate(rows: SheetRow[], firstNumber = "", description = "Advertising Services"): VendorDay[] {
-  const groups = new Map<string, SheetRow[]>();
-  for (const r of rows) groups.set(r.date, [...(groups.get(r.date) ?? []), r]);
-  return [...groups.keys()].sort().map((date, i) => ({
+export function groupByDate(rows: SheetRow[], firstNumber = "", description = "Advertising Services", keyOf: (wallet: string) => string = () => ""): (VendorDay & { key: string })[] {
+  return groupRows(rows, keyOf).map((g, i) => ({
     number: firstNumber ? incrementNumber(firstNumber, i) : "",
-    date,
+    date: g.date,
+    key: g.key,
     description,
-    payments: groups.get(date)!.map(r => ({ wallet: r.wallet, amount: r.amount })),
+    payments: g.rows.map(r => ({ wallet: r.wallet, amount: r.amount })),
   }));
+}
+
+/** Rows grouped by (date, keyOf(wallet)): oldest date first, then in order of first appearance. */
+function groupRows(rows: SheetRow[], keyOf: (wallet: string) => string): { date: string; key: string; rows: SheetRow[] }[] {
+  const groups = new Map<string, { date: string; key: string; rows: SheetRow[]; first: number }>();
+  rows.forEach((r, i) => {
+    const key = keyOf(r.wallet);
+    const id = `${r.date} ${key}`;
+    const g = groups.get(id) ?? { date: r.date, key, rows: [], first: i };
+    g.rows.push(r);
+    groups.set(id, g);
+  });
+  return [...groups.values()].sort((a, b) => a.date.localeCompare(b.date) || a.first - b.first);
 }
 
 /** Total of a day's payments. */
@@ -224,7 +236,7 @@ export async function readUpload(fileName: string, data: Buffer): Promise<{ rows
 }
 
 /** One SALES invoice as read from the sheet (Bill To is the one selected on the page; wallet is an address, matched later). */
-export interface SalesSheetRow { number: string; date: string; description: string; amount: string; wallet: string }
+export interface SalesSheetRow { number: string; date: string; description: string; amount: string; wallet: string; key: string }
 
 export interface SalesFill {
   /** Number for the first row when the sheet has none; later blanks count up from the row above. */
@@ -243,28 +255,25 @@ export interface SalesFill {
  * and go up by 1; the description is `fill.description`. With `combine`, payments on the same date are
  * added up into one invoice (oldest date first); otherwise one invoice per row in file order.
  */
-export function rowsToSales(rows: string[][], fill: SalesFill, combine = false): { rows: SalesSheetRow[]; warnings: string[] } {
+export function rowsToSales(rows: string[][], fill: SalesFill, combine = false, keyOf: (wallet: string) => string = () => ""): { rows: SalesSheetRow[]; warnings: string[] } {
   const { rows: payments, warnings } = readInvoiceRows(rows);
-  let list: SheetRow[] = payments;
+  let list: (SheetRow & { key: string })[] = payments.map(r => ({ ...r, key: keyOf(r.wallet) }));
   if (combine) {
-    const groups = new Map<string, SheetRow[]>();
-    for (const r of payments) groups.set(r.date, [...(groups.get(r.date) ?? []), r]);
-    list = [...groups.keys()].sort().map(date => {
-      const g = groups.get(date)!;
-      const wallets = [...new Set(g.map(r => r.wallet).filter(Boolean))];
-      if (wallets.length > 1) warnings.push(`${date}: ${wallets.length} different wallets — the invoice shows the first (${wallets[0]})`);
-      return { date, amount: g.reduce((sum, r) => sum.plus(r.amount), new Decimal(0)).toFixed(), wallet: wallets[0] ?? "" };
+    list = groupRows(payments, keyOf).map(g => {
+      const wallets = [...new Set(g.rows.map(r => r.wallet).filter(Boolean))];
+      if (wallets.length > 1) warnings.push(`${g.date}: ${wallets.length} different wallets — the invoice shows the first (${wallets[0]})`);
+      return { date: g.date, key: g.key, amount: g.rows.reduce((sum, r) => sum.plus(r.amount), new Decimal(0)).toFixed(), wallet: wallets[0] ?? "" };
     });
   }
   if (list.length > 500) throw new SheetError(`Too many invoices (${list.length}) — 500 at most per upload`);
   const first = fill.firstNumber.trim() || "INV-0001";
   const description = fill.description.trim() || "Advertising Services";
-  return { rows: list.map((r, i) => ({ number: incrementNumber(first, i), date: r.date, description, amount: r.amount, wallet: r.wallet })), warnings };
+  return { rows: list.map((r, i) => ({ number: incrementNumber(first, i), date: r.date, description, amount: r.amount, wallet: r.wallet, key: r.key })), warnings };
 }
 
-export interface PartySheetRow { name: string; address: string }
+export interface PartySheetRow { name: string; address: string; prefix: string }
 
-/** Company / client list → profiles. Only the "Company Name" and "Address" columns are read. */
+/** Company / client list → profiles. Only the "Company Name", "Address" and "Shortcut" / "Prefix" columns are read. */
 export function rowsToParties(rows: string[][]): { rows: PartySheetRow[]; warnings: string[] } {
   if (!rows.length) throw new SheetError("The file is empty");
   const col = exactColumns(rows[0], PARTY_HEADERS, ["name"]);
@@ -274,7 +283,10 @@ export function rowsToParties(rows: string[][]): { rows: PartySheetRow[]; warnin
   for (let i = 1; i < rows.length; i++) {
     const name = get(rows[i], "name");
     if (!name) { warnings.push(`Row ${i + 1}: no Company Name — skipped`); continue; }
-    out.push({ name: name.slice(0, 200), address: get(rows[i], "address").slice(0, 500) });
+    const raw = get(rows[i], "prefix");
+    const prefix = cleanPrefix(raw);
+    if (raw && prefix !== raw.trim().toUpperCase()) warnings.push(`Row ${i + 1}: shortcut "${raw}" saved as "${prefix}" (letters and digits only, 12 at most)`);
+    out.push({ name: name.slice(0, 200), address: get(rows[i], "address").slice(0, 500), prefix });
   }
   if (!out.length) throw new SheetError("No company names found under the \"Company Name\" header");
   if (out.length > 1000) throw new SheetError("Too many rows (1,000 at most per import)");
@@ -324,8 +336,8 @@ export function sampleSalesXlsx(): Promise<Buffer> {
 /** Company / client list sample for bulk import. */
 export function samplePartiesXlsx(): Promise<Buffer> {
   return writeXlsx("Companies", [
-    ["Company Name", "Address"],
-    ["7searchppc", "29079 Whitegate Highland, CA 92346"],
-    ["Example Client Ltd.", "12 Example Street, Example City"],
-  ], [28, 50]);
+    ["Company Name", "Address", "Shortcut"],
+    ["7searchppc", "29079 Whitegate Highland, CA 92346", "7SPPC"],
+    ["Example Client Ltd.", "12 Example Street, Example City", "EXCL"],
+  ], [28, 50, 12]);
 }

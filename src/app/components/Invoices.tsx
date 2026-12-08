@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import {
-  addDays, addMonths, displayDate, incrementNumber, isIsoDate, money,
+  addDays, addMonths, cleanPrefix, displayDate, isIsoDate, money, numberRows,
 } from "@/shared/invoices";
 import type {
   DayPayment, FromRow, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet,
@@ -12,7 +12,21 @@ import { Card, Field } from "./ui";
 type Notify = (kind: "ok" | "error", text: string) => void;
 type Generated = { batchId: string; invoices: InvoiceHistoryRow[] };
 /** A TO-mode day as shown in the preview table. */
-type Day = { number: string; date: string; description: string; vendorId: number | null; payments: DayPayment[] };
+type Day = { number: string; date: string; description: string; vendorId: number | null; payments: DayPayment[]; linkedTo?: number | null };
+
+/** "Name (IDMG)" for dropdowns. */
+const partyLabel = (p: InvoiceParty) => (p.prefix ? `${p.name} (${p.prefix})` : p.name);
+
+/** Shortcut of a row's party (null = the page's default party). */
+const prefixLookup = (parties: InvoiceParty[], fallbackId: number | null) => (id: number | null) =>
+  parties.find(p => p.id === (id ?? fallbackId))?.prefix ?? "";
+
+/** Where a row's party came from: its wallet was remembered, the user changed it, or the wallet is new. */
+function LinkTag({ linkedTo, partyId }: { linkedTo?: number | null; partyId: number | null }) {
+  if (!linkedTo) return <span className="link-tag new" title="New wallet — linked to this company when you click Generate">New</span>;
+  if (partyId === linkedTo) return <span className="link-tag kept" title="This wallet was linked to this company before">↺ Remembered</span>;
+  return <span className="link-tag changed" title="The wallet's saved link moves to this company when you click Generate">Changed</span>;
+}
 
 /** Tab names: SALES = our outgoing invoices (FROM), VENDOR = uploaded payment records (TO). */
 const MODE_LABEL: Record<InvoiceMode, string> = { from: "SALES", to: "VENDOR" };
@@ -134,8 +148,9 @@ function BulkImport({ kind, reload, notify, onDone }: { kind: InvoicePartyKind; 
   return (
     <div className="party-edit">
       <p className="muted small">
-        Only these header columns are read — every other column is ignored: <b>Company Name</b> and <b>Address</b>.
-        A name that is already saved gets its address updated; new names are added.
+        Only these header columns are read — every other column is ignored: <b>Company Name</b>, <b>Address</b> and{" "}
+        <b>Shortcut</b> (or <b>Prefix</b>, e.g. IDMG → IDMG-001, IDMG-002…). A name that is already saved gets its address
+        and shortcut updated (blank cells keep the saved value); new names are added.
       </p>
       <div className="inline wrap">
         <label className="btn secondary file-btn">
@@ -146,7 +161,7 @@ function BulkImport({ kind, reload, notify, onDone }: { kind: InvoicePartyKind; 
         <button type="button" className="btn ghost" onClick={() => download("/api/invoices/sample-parties.xlsx")}>Download Sample Excel</button>
       </div>
       <Field label="…or paste rows copied from Excel, including the header row (Company Name, Address)">
-        <textarea rows={4} value={paste} onChange={e => setPaste(e.target.value)} placeholder={"Company Name\tAddress\nAcme Ltd.\t1 Main St, City"} />
+        <textarea rows={4} value={paste} onChange={e => setPaste(e.target.value)} placeholder={"Company Name\tAddress\tShortcut\nAcme Ltd.\t1 Main St, City\tACME"} />
       </Field>
       <button type="button" className="btn primary fit" disabled={busy || !paste.trim()} onClick={() => void send("pasted.tsv", textToBase64(paste))}>
         Import pasted rows
@@ -191,6 +206,7 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
     try {
       const saved = await api<InvoiceParty>("/api/invoices/parties", "POST", {
         id: edit.id, kind, name: edit.name ?? "", address: edit.address ?? "", contact: edit.contact ?? "", logo: edit.logo ?? null,
+        ...(kind === "sender" ? {} : { prefix: edit.prefix ?? "" }),
       });
       await reload();
       onChange(saved.id);
@@ -222,7 +238,7 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
       <Field label={text.title}>
         <div className="inline">
           <select value={value ?? ""} onChange={e => onChange(Number(e.target.value))}>
-            {parties.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            {parties.map(p => <option key={p.id} value={p.id}>{partyLabel(p)}</option>)}
           </select>
           <button type="button" className="btn secondary" disabled={!current} onClick={() => current && setEdit({ ...current })}>Edit</button>
           {!minimal && <button type="button" className="btn secondary" onClick={() => { setBulk(false); setEdit({ name: "", address: "", contact: "", logo: null }); }}>Add</button>}
@@ -249,6 +265,11 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
           <Field label={text.name}><input value={edit.name ?? ""} onChange={e => setEdit({ ...edit, name: e.target.value })} maxLength={200} /></Field>
           <Field label="Address"><textarea rows={2} value={edit.address ?? ""} onChange={e => setEdit({ ...edit, address: e.target.value })} maxLength={500} /></Field>
           <Field label="Contact (email / phone)"><input value={edit.contact ?? ""} onChange={e => setEdit({ ...edit, contact: e.target.value })} maxLength={200} /></Field>
+          {kind !== "sender" && (
+            <Field label="Shortcut for numbers (e.g. IDMG → IDMG-001; blank = default numbering)">
+              <input value={edit.prefix ?? ""} onChange={e => setEdit({ ...edit, prefix: cleanPrefix(e.target.value) })} maxLength={12} placeholder="IDMG" />
+            </Field>
+          )}
           <Field label="Logo (PNG or JPEG, up to 1 MB)">
             <div className="inline logo-pick">
               {edit.logo && <img src={edit.logo} alt="" />}
@@ -341,10 +362,22 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   const [senderId, setSenderId] = useState<number | null>(senders[0]?.id ?? null);
   const [clientId, setClientId] = useState<number | null>(clients[0]?.id ?? null);
   const [step, setStep] = useState<"day" | "month">("day");
+  /** Numbering for clients without a shortcut. */
+  const [firstNumber, setFirstNumber] = useState("INV-0001");
   const [rows, setRows] = useState<FromRow[]>(() => [{
-    number: "INV-0001", date: today(), description: "Advertising Services", amount: "", walletId: setup.wallets[0]?.id ?? null,
+    number: numberRows([null], prefixLookup(clients, clients[0]?.id ?? null), setup.counters.from, "INV-0001")[0],
+    date: today(), description: "Advertising Services", amount: "", walletId: setup.wallets[0]?.id ?? null,
   }]);
   const [busy, setBusy] = useState(false);
+
+  /** Numbers follow each row's client: its own shortcut sequence (continuing from history) or the default numbering. */
+  const renumber = useCallback((rs: FromRow[], billTo: number | null = clientId, first: string = firstNumber) => {
+    const nums = numberRows(rs.map(r => r.clientId ?? null), prefixLookup(clients, billTo), setup.counters.from, first);
+    return rs.map((r, i) => (r.number === nums[i] ? r : { ...r, number: nums[i] }));
+  }, [clients, clientId, firstNumber, setup.counters.from]);
+
+  // Counters move on after every Generate (and profiles may get a new shortcut): keep the numbers current.
+  useEffect(() => { setRows(rs => renumber(rs)); }, [setup]);
 
   // A removed profile or wallet falls back to the first one left.
   useEffect(() => {
@@ -372,14 +405,14 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
     try {
       const data = (await readFile(file)).replace(/^data:[^,]*,/u, "");
       const first = rows[0];
-      const r = await api<{ rows: FromRow[]; warnings: string[] }>("/api/invoices/parse-sales", "POST", {
-        fileName: file.name, data, firstNumber: first?.number ?? "", startDate: first?.date ?? "", step, description: first?.description ?? "", combine,
+      const r = await api<{ rows: FromRow[]; remembered: number; warnings: string[] }>("/api/invoices/parse-sales", "POST", {
+        fileName: file.name, data, firstNumber, startDate: first?.date ?? "", step, description: first?.description ?? "", combine, clientId,
       });
       const defaultWallet = setup.wallets[0]?.id ?? null;
       setRows(r.rows.map(x => ({ ...x, walletId: x.walletId ?? defaultWallet })));
       setWarnings(r.warnings);
-      setFileName(file.name);
-      await reload(); // new clients / wallets from the sheet
+      setFileName(`${file.name}: ${r.rows.length} invoice${r.rows.length === 1 ? "" : "s"}${r.remembered ? ` · ${r.remembered} by remembered wallet` : ""}`);
+      await reload(); // new wallets from the sheet
       notify("ok", `${r.rows.length} invoice row${r.rows.length === 1 ? "" : "s"} loaded from ${file.name}.`);
     } catch (err) {
       notify("error", (err as Error).message);
@@ -388,20 +421,23 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
     }
   }
 
-  const next = (r: FromRow): FromRow => ({
-    ...r, number: incrementNumber(r.number), amount: r.amount,
-    date: isIsoDate(r.date) ? (step === "day" ? addDays(r.date, 1) : addMonths(r.date, 1)) : r.date,
-  });
+  const next = (r: FromRow): FromRow => {
+    const { linkedTo: _l, ...rest } = r;
+    return { ...rest, date: isIsoDate(r.date) ? (step === "day" ? addDays(r.date, 1) : addMonths(r.date, 1)) : r.date };
+  };
 
   function addRows(count: number) {
     setRows(rs => {
       const out = [...rs];
       for (let i = 0; i < count && out.length < 500; i++) out.push(next(out[out.length - 1]));
-      return out;
+      return renumber(out);
     });
   }
 
   const set = (i: number, patch: Partial<FromRow>) => setRows(rs => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const setClient = (i: number, id: number | null) => setRows(rs => renumber(rs.map((r, j) => (j === i ? { ...r, clientId: id } : r))));
+  const changeBillTo = (id: number) => { setClientId(id); setRows(rs => renumber(rs, id)); };
+  const changeFirst = (v: string) => { setFirstNumber(v); setRows(rs => renumber(rs, clientId, v)); };
 
   async function generate() {
     if (!senderId || !clientId) return notify("error", "Pick Our Company and Bill To first.");
@@ -425,7 +461,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
     <div className="form-grid">
       <Card title="From / Bill To" icon="✉">
         <PartyPicker kind="sender" parties={senders} value={senderId} onChange={setSenderId} reload={reload} notify={notify} />
-        <PartyPicker kind="client" parties={clients} value={clientId} onChange={setClientId} reload={reload} notify={notify} />
+        <PartyPicker kind="client" parties={clients} value={clientId} onChange={changeBillTo} reload={reload} notify={notify} />
       </Card>
       <Card title="Payment wallet" icon="◈">
         <WalletManager wallets={setup.wallets} reload={reload} notify={notify} />
@@ -433,9 +469,9 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
       <Card title="Upload invoices" icon="⇪">
         <p className="muted small">
           Excel (.xlsx) or CSV. Only these header columns are read — every other column is ignored:{" "}
-          <b>Date</b>, <b>Amount</b>, <b>Wallet Address</b> (or <b>Payment Wallet</b>). Every invoice is billed to the{" "}
-          <b>Bill To</b> selected above ({defaultClient?.name ?? "—"}), so upload one file per client.
-          Invoice numbers start at {rows[0]?.number || "INV-0001"} (the first row of the table) and count up; the description is{" "}
+          <b>Date</b>, <b>Amount</b>, <b>Wallet Address</b> (or <b>Payment Wallet</b>). A wallet used before is billed to the
+          same client again and continues that client&rsquo;s numbers (e.g. IDMG-003 after IDMG-002); a new wallet goes to the{" "}
+          <b>Bill To</b> selected above ({defaultClient?.name ?? "—"}). The description is{" "}
           &ldquo;{rows[0]?.description || "Advertising Services"}&rdquo;.
         </p>
         <label className="check-row">
@@ -450,7 +486,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
           </label>
           <button type="button" className="btn ghost" onClick={() => download("/api/invoices/sample-sales.xlsx")}>Download Sample Excel</button>
         </div>
-        {fileName && <span className="muted small">Loaded: {fileName} — the table below was replaced.</span>}
+        {fileName && <span className="loaded-line">✓ {fileName} — the table below was replaced.</span>}
         {warnings.length > 0 && (
           <ul className="invoice-warnings">
             {warnings.slice(0, 8).map(w => <li key={w}>{w}</li>)}
@@ -462,7 +498,8 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
         <div className="inline invoice-tools">
           <span className="field-label">New rows add</span>
           <StepToggle step={step} setStep={setStep} />
-          <span className="muted small">and the next invoice number.</span>
+          <span className="field-label push-right">Without a shortcut, numbers start at</span>
+          <input className="number-start" value={firstNumber} maxLength={80} onChange={e => changeFirst(e.target.value)} />
         </div>
         <div className="invoice-table">
           <table>
@@ -474,10 +511,13 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
                 <tr key={i}>
                   <td className="muted">{i + 1}</td>
                   <td>
-                    <select value={r.clientId && r.clientId !== clientId ? r.clientId : ""} onChange={e => set(i, { clientId: e.target.value ? Number(e.target.value) : null })}>
-                      <option value="">{defaultClient ? `${defaultClient.name} (default)` : "— default —"}</option>
-                      {clients.filter(c => c.id !== clientId).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                    </select>
+                    <div className="party-cell">
+                      <select value={r.clientId && r.clientId !== clientId ? r.clientId : ""} onChange={e => setClient(i, e.target.value ? Number(e.target.value) : null)}>
+                        <option value="">{defaultClient ? `${partyLabel(defaultClient)} (default)` : "— default —"}</option>
+                        {clients.filter(c => c.id !== clientId).map(c => <option key={c.id} value={c.id}>{partyLabel(c)}</option>)}
+                      </select>
+                      {r.linkedTo !== undefined && <LinkTag linkedTo={r.linkedTo} partyId={r.clientId ?? clientId} />}
+                    </div>
                   </td>
                   <td><input value={r.number} onChange={e => set(i, { number: e.target.value })} maxLength={80} /></td>
                   <td><input type="date" value={r.date} onChange={e => set(i, { date: e.target.value })} /></td>
@@ -491,7 +531,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
                   </td>
                   <td>
                     <button type="button" className="btn ghost small" disabled={rows.length === 1} aria-label={`Remove row ${i + 1}`}
-                      onClick={() => setRows(rs => rs.filter((_, j) => j !== i))}>✕</button>
+                      onClick={() => setRows(rs => renumber(rs.filter((_, j) => j !== i)))}>✕</button>
                   </td>
                 </tr>
               ))}
@@ -542,6 +582,17 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   const [days, setDays] = useState<Day[]>([]);
   const [loaded, setLoaded] = useState("");
   const [busy, setBusy] = useState<"" | "vendors" | "payments" | "generate">("");
+  /** Numbering for vendors without a shortcut. */
+  const [firstNumber, setFirstNumber] = useState(VOUCHER.firstNumber);
+
+  /** Numbers follow each voucher's vendor: its own shortcut sequence (continuing from history) or the default numbering. */
+  const renumber = useCallback((ds: Day[], paidTo: number | null = vendorId, first: string = firstNumber) => {
+    const nums = numberRows(ds.map(d => d.vendorId), prefixLookup(vendors, paidTo), setup.counters.to, first);
+    return ds.map((d, i) => (d.number === nums[i] ? d : { ...d, number: nums[i] }));
+  }, [vendors, vendorId, firstNumber, setup.counters.to]);
+
+  // Counters move on after every Generate (and vendors may get a new shortcut): keep the numbers current.
+  useEffect(() => { setDays(ds => renumber(ds)); }, [setup]);
 
   // A removed profile falls back to the first one left; preview rows pointing at a removed vendor use "Paid to".
   useEffect(() => {
@@ -589,14 +640,20 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   };
 
   const uploadPayments = (file: File) => run("payments", async () => {
-    const r = await api<{ days: Day[]; rows: number; warnings: string[] }>("/api/invoices/parse", "POST",
-      { ...(await fileBody(file)), firstNumber: VOUCHER.firstNumber, description: VOUCHER.description });
-    setDays(r.days.map(d => ({ number: d.number, date: d.date, description: d.description, vendorId: null, payments: d.payments })));
+    const r = await api<{ days: Day[]; rows: number; remembered: number; warnings: string[] }>("/api/invoices/parse", "POST",
+      { ...(await fileBody(file)), firstNumber, description: VOUCHER.description, vendorId });
+    setDays(r.days.map(d => ({
+      number: d.number, date: d.date, description: d.description, vendorId: d.vendorId, linkedTo: d.linkedTo ?? null, payments: d.payments,
+    })));
     const skipped = r.warnings.filter(w => w.startsWith("Row ")).length;
-    setLoaded(`${file.name}: ${r.rows} payment${r.rows === 1 ? "" : "s"} → ${r.days.length} voucher${r.days.length === 1 ? "" : "s"}${skipped ? ` · ${skipped} row${skipped === 1 ? "" : "s"} skipped` : ""}`);
+    setLoaded(`${file.name}: ${r.rows} payment${r.rows === 1 ? "" : "s"} → ${r.days.length} voucher${r.days.length === 1 ? "" : "s"}`
+      + `${r.remembered ? ` · ${r.remembered} by remembered wallet` : ""}${skipped ? ` · ${skipped} row${skipped === 1 ? "" : "s"} skipped` : ""}`);
   });
 
   const setDay = (i: number, patch: Partial<Day>) => setDays(ds => ds.map((d, j) => (j === i ? { ...d, ...patch } : d)));
+  const setDayVendor = (i: number, id: number | null) => setDays(ds => renumber(ds.map((d, j) => (j === i ? { ...d, vendorId: id } : d))));
+  const changePaidTo = (id: number) => { setVendorId(id); setDays(ds => renumber(ds, id)); };
+  const changeFirst = (v: string) => { setFirstNumber(v); setDays(ds => renumber(ds, vendorId, v)); };
 
   const generate = () => run("generate", async () => {
     if (!companyId) throw new Error("Choose Our Company first.");
@@ -622,7 +679,9 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
           <FilePick label="Upload Excel" busy={busy === "vendors"} onFile={f => void uploadVendors(f)} />
           <button type="button" className="link-btn" onClick={() => download("/api/invoices/sample-parties.xlsx")}>Download sample</button>
         </div>
-        <span className="muted small">Columns read: <b>Company Name</b>, <b>Address</b>.</span>
+        <span className="muted small">
+          Columns read: <b>Company Name</b>, <b>Address</b>, <b>Shortcut</b> (or <b>Prefix</b>) — e.g. IDMG gives IDMG-001, IDMG-002…
+        </span>
         <div className="inline wrap vendor-count">
           <span><b>{vendors.length}</b> vendor{vendors.length === 1 ? "" : "s"} saved</span>
           {vendors.length > 0 && (
@@ -638,16 +697,19 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
           <ul className="vendor-list">
             {vendors.map(v => (
               <li key={v.id}>
-                <div><strong>{v.name}</strong>{v.address && <span className="muted"> — {v.address}</span>}</div>
+                <div>
+                  {v.prefix ? <span className="prefix-tag">{v.prefix}</span> : <span className="prefix-tag none" title="No shortcut: default numbering">—</span>}
+                  <strong>{v.name}</strong>{v.address && <span className="muted"> — {v.address}</span>}
+                </div>
                 <button type="button" className="btn ghost small" aria-label={`Delete ${v.name}`} disabled={busy !== ""} onClick={() => removeVendor(v)}>✕</button>
               </li>
             ))}
           </ul>
         )}
         {vendors.length > 0 && (
-          <Field label="Paid to">
-            <select value={vendorId ?? ""} onChange={e => setVendorId(Number(e.target.value))}>
-              {vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
+          <Field label="Paid to (for new wallets)">
+            <select value={vendorId ?? ""} onChange={e => changePaidTo(Number(e.target.value))}>
+              {vendors.map(v => <option key={v.id} value={v.id}>{partyLabel(v)}</option>)}
             </select>
           </Field>
         )}
@@ -658,34 +720,48 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
           <FilePick label="Upload Payments File" busy={busy === "payments"} onFile={f => void uploadPayments(f)} />
           <button type="button" className="link-btn" onClick={() => download("/api/invoices/sample.xlsx")}>Download sample</button>
         </div>
-        <span className="muted small">Columns read: <b>Date</b>, <b>Amount</b>, <b>Wallet Address</b>. Payments on the same date become one voucher.</span>
+        <span className="muted small">
+          Columns read: <b>Date</b>, <b>Amount</b>, <b>Wallet Address</b>. A wallet used before goes to the same vendor again and
+          continues that vendor&rsquo;s numbers; new wallets go to <b>Paid to</b>. One voucher per vendor per date.
+        </span>
         {loaded && <span className="loaded-line">✓ {loaded}</span>}
       </Card>
 
       {days.length > 0 && (
         <Card title={`Preview — ${days.length} voucher${days.length === 1 ? "" : "s"}`} icon="④" className="vendor-preview">
+          <div className="inline invoice-tools">
+            <span className="field-label">Vendors without a shortcut: numbers start at</span>
+            <input className="number-start" value={firstNumber} maxLength={80} onChange={e => changeFirst(e.target.value)} />
+          </div>
           <div className="invoice-table">
             <table>
-              <thead><tr><th>No.</th><th>Date</th><th>Paid To</th><th>Description</th><th className="right">Amount ({VOUCHER.currency})</th><th /></tr></thead>
+              <thead><tr><th>No.</th><th>Date</th><th>Paid To</th><th>Wallet</th><th>Description</th><th className="right">Amount ({VOUCHER.currency})</th><th /></tr></thead>
               <tbody>
                 {days.map((d, i) => (
                   <tr key={i}>
-                    <td><input value={d.number} maxLength={80}
-                      onChange={e => (i === 0 ? setDays(ds => renumber(ds, e.target.value)) : setDay(i, { number: e.target.value }))} /></td>
+                    <td><input value={d.number} maxLength={80} onChange={e => setDay(i, { number: e.target.value })} /></td>
                     <td><input type="date" value={d.date} onChange={e => setDay(i, { date: e.target.value })} /></td>
                     <td>
-                      <select value={d.vendorId && d.vendorId !== vendorId ? d.vendorId : ""} onChange={e => setDay(i, { vendorId: e.target.value ? Number(e.target.value) : null })}>
-                        <option value="">{paidTo ? paidTo.name : "— choose vendor —"}</option>
-                        {vendors.filter(v => v.id !== vendorId).map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
+                      <select value={d.vendorId && d.vendorId !== vendorId ? d.vendorId : ""} onChange={e => setDayVendor(i, e.target.value ? Number(e.target.value) : null)}>
+                        <option value="">{paidTo ? partyLabel(paidTo) : "— choose vendor —"}</option>
+                        {vendors.filter(v => v.id !== vendorId).map(v => <option key={v.id} value={v.id}>{partyLabel(v)}</option>)}
                       </select>
+                    </td>
+                    <td>
+                      <div className="party-cell">
+                        <LinkTag linkedTo={d.linkedTo} partyId={d.vendorId ?? vendorId} />
+                        <code className="wallet-short" title={[...new Set(d.payments.map(p => p.wallet).filter(Boolean))].join("\n")}>
+                          {walletSummary(d.payments)}
+                        </code>
+                      </div>
                     </td>
                     <td><input className="wide-input" value={d.description} maxLength={500} onChange={e => setDay(i, { description: e.target.value })} /></td>
                     <td className="mono right">{money(sum(d.payments.map(p => p.amount)))}</td>
-                    <td><button type="button" className="btn ghost small" aria-label={`Remove voucher ${i + 1}`} onClick={() => setDays(ds => ds.filter((_, j) => j !== i))}>✕</button></td>
+                    <td><button type="button" className="btn ghost small" aria-label={`Remove voucher ${i + 1}`} onClick={() => setDays(ds => renumber(ds.filter((_, j) => j !== i)))}>✕</button></td>
                   </tr>
                 ))}
               </tbody>
-              <tfoot><tr><td colSpan={4} className="right">TOTAL</td><td className="mono right">{money(grand)}</td><td /></tr></tfoot>
+              <tfoot><tr><td colSpan={5} className="right">TOTAL</td><td className="mono right">{money(grand)}</td><td /></tr></tfoot>
             </table>
           </div>
           <div className="inline">
@@ -699,8 +775,12 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   );
 }
 
-function renumber(days: Day[], first: string): Day[] {
-  return first.trim() ? days.map((d, i) => ({ ...d, number: incrementNumber(first.trim(), i) })) : days.map((d, i) => (i === 0 ? { ...d, number: first } : d));
+/** "2wPs…Q97d" or "2wPs…Q97d +1" for a voucher's wallets. */
+function walletSummary(payments: DayPayment[]): string {
+  const ws = [...new Set(payments.map(p => p.wallet.trim()).filter(Boolean))];
+  if (!ws.length) return "—";
+  const short = ws[0].length > 12 ? `${ws[0].slice(0, 4)}…${ws[0].slice(-4)}` : ws[0];
+  return ws.length > 1 ? `${short} +${ws.length - 1}` : short;
 }
 
 /* ───────────────────────── History ───────────────────────── */

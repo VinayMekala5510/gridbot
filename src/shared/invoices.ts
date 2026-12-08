@@ -20,6 +20,8 @@ export interface InvoiceParty {
   address: string;
   /** Email and/or phone. */
   contact: string;
+  /** Shortcut for document numbers ("IDMG" → IDMG-001, IDMG-002, …); "" = the page's default numbering. */
+  prefix: string;
   /** PNG/JPEG data URL, or null (no logo: only the name is shown). */
   logo: string | null;
   createdAt: number;
@@ -57,6 +59,8 @@ export interface FromRow {
   walletId: number | null;
   /** Bill To for this row; null/missing = the Bill To chosen at the top of the page. */
   clientId?: number | null;
+  /** Client this row's wallet was linked to before the upload (null = a new wallet). Display only. */
+  linkedTo?: number | null;
 }
 
 /** One payment of a TO-mode day. */
@@ -73,11 +77,24 @@ export interface DayRecord {
   /** Paid To; null = the default vendor chosen on the page. */
   vendorId: number | null;
   payments: DayPayment[];
+  /** Vendor these wallets were linked to before the upload (null = new wallets). Display only. */
+  linkedTo?: number | null;
 }
 
 export interface InvoiceSetup {
   parties: Record<InvoicePartyKind, InvoiceParty[]>;
   wallets: InvoiceWallet[];
+  /** Next counter per shortcut, from the documents already generated (SALES = from, VENDOR = to). */
+  counters: Record<InvoiceMode, Record<string, number>>;
+}
+
+/** A saved Wallet Address → client (SALES) or vendor (VENDOR) link. */
+export interface WalletLink {
+  kind: "client" | "vendor";
+  wallet: string;
+  partyId: number;
+  /** Kept so the link still finds the party after it is deleted and uploaded again under the same name. */
+  partyName: string;
 }
 
 /**
@@ -131,4 +148,47 @@ export function displayDate(iso: string): string {
 export function money(value: string | number): string {
   const n = Number(value);
   return n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 8 });
+}
+
+/* ── Shortcut numbering: IDMG-001, IDMG-002, … one sequence per shortcut, continuing across uploads. ── */
+
+/** "idmg " → "IDMG" (letters and digits only, at most 12). */
+export function cleanPrefix(raw: string): string {
+  return String(raw ?? "").toUpperCase().replace(/[^A-Z0-9]/gu, "").slice(0, 12);
+}
+
+/** IDMG + 3 → "IDMG-003" (at least 3 digits). */
+export function prefixNumber(prefix: string, n: number): string {
+  return `${prefix}-${String(n).padStart(3, "0")}`;
+}
+
+/** Numbers already issued → next counter per shortcut ("IDMG-002" → { IDMG: 3 }). */
+export function nextCounters(numbers: string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const n of numbers) {
+    const m = /^([A-Za-z0-9]+)-(\d+)$/u.exec(n.trim());
+    if (!m) continue;
+    const key = m[1].toUpperCase();
+    out[key] = Math.max(out[key] ?? 1, Number(m[2]) + 1);
+  }
+  return out;
+}
+
+/**
+ * Numbers for a list of documents in order. A party with a shortcut continues its own sequence from
+ * `counters`; parties without one share the page's default numbering starting at `fallbackFirst`.
+ */
+export function numberRows(partyIds: (number | null)[], prefixOf: (id: number | null) => string,
+  counters: Record<string, number>, fallbackFirst: string): string[] {
+  const next = { ...counters };
+  let k = 0;
+  return partyIds.map(id => {
+    const prefix = prefixOf(id);
+    if (prefix) {
+      const n = next[prefix] ?? 1;
+      next[prefix] = n + 1;
+      return prefixNumber(prefix, n);
+    }
+    return fallbackFirst.trim() ? incrementNumber(fallbackFirst.trim(), k++) : "";
+  });
 }
