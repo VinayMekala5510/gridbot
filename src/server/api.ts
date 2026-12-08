@@ -96,6 +96,7 @@ const fromSchema = z.object({
   rows: z.array(z.object({
     number: z.string().max(80), date: isoDate, description: z.string().max(500), amount: money,
     walletId: z.number().int().positive().nullable(),
+    clientId: z.number().int().positive().nullable().optional(),
   })).max(500),
 });
 const toSchema = z.object({
@@ -108,6 +109,14 @@ const toSchema = z.object({
     number: z.string().max(80), date: isoDate, description: z.string().max(500).default(""),
     payments: z.array(z.object({ wallet: z.string().max(200).default(""), amount: money })).max(5000),
   })).max(500),
+});
+const salesUploadSchema = z.object({
+  fileName: z.string().max(200), data: z.string().max(11 * 1024 * 1024),
+  firstNumber: z.string().max(80).default(""), startDate: z.string().max(10).default(""),
+  step: z.enum(["day", "month"]).default("day"), description: z.string().max(500).default(""),
+});
+const importSchema = z.object({
+  kind: z.enum(["sender", "client", "company"]), fileName: z.string().max(200), data: z.string().max(11 * 1024 * 1024),
 });
 const uploadSchema = z.object({
   fileName: z.string().max(200), data: z.string().max(11 * 1024 * 1024),
@@ -299,6 +308,19 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
         if (method === "DELETE" && (m = path.match(/^\/api\/invoices\/wallets\/(\d+)$/u))) {
           await inv.deleteWallet(Number(m[1]));
           return send(res, 200, { ok: true }), true;
+        }
+        if (method === "GET" && (m = path.match(/^\/api\/invoices\/sample-(sales|parties)\.xlsx$/u))) {
+          const kind = m[1] as "sales" | "parties";
+          return sendFile(res, kind === "sales" ? "sales-invoices-sample.xlsx" : "companies-sample.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", await inv.sample(kind)), true;
+        }
+        if (method === "POST" && path === "/api/invoices/parse-sales") {
+          const { fileName, data, ...fill } = parse(salesUploadSchema, await readJson(req, INVOICE_BODY));
+          return send(res, 200, await inv.parseSales(fileName, data, fill)), true;
+        }
+        if (method === "POST" && path === "/api/invoices/parties/import") {
+          const body = parse(importSchema, await readJson(req, INVOICE_BODY));
+          return send(res, 200, await inv.importParties(body.kind, body.fileName, body.data)), true;
         }
         if (method === "POST" && path === "/api/invoices/parse") {
           const body = parse(uploadSchema, await readJson(req, INVOICE_BODY));

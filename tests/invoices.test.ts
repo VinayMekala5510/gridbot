@@ -4,7 +4,10 @@ import JSZip from "jszip";
 import { addDays, addMonths, displayDate, incrementNumber, isIsoDate } from "../src/shared/invoices";
 import { dayRecordDocx, fromInvoiceDocx } from "../src/server/invoices/docx";
 import { InvoiceError, InvoiceService } from "../src/server/invoices/service";
-import { dayTotal, dayWallets, groupByDate, parseAmount, parseDate, readCsv, readUpload, rowsToPayments, sampleXlsx } from "../src/server/invoices/sheet";
+import {
+  dayTotal, dayWallets, groupByDate, parseAmount, parseDate, readCsv, readTable, readUpload, rowsToParties, rowsToPayments, rowsToSales,
+  samplePartiesXlsx, sampleSalesXlsx, sampleXlsx,
+} from "../src/server/invoices/sheet";
 import { MemoryStore } from "../src/server/store/memory";
 
 async function docText(buf: Buffer): Promise<string> {
@@ -134,4 +137,65 @@ test("service: defaults, generate FROM and TO, history and zip", async () => {
 
   // The last profile of a kind cannot be removed.
   await assert.rejects(inv.deleteParty(setup.parties.client[0].id), InvoiceError);
+});
+
+const fill = { firstNumber: "INV-0100", startDate: "2026-12-01", step: "day" as const, description: "Advertising services" };
+
+test("SALES sheet: header in any order, blanks continue from the row above", () => {
+  const csv = "Amount,Date,Client Name / Bill To,Invoice Number,Description,Payment Wallet\n" +
+    "1500,01-12-2026,Acme,INV-0007,Ads,W1\n1600,,Beta,,,\n1700,,,,Banners,W2\nabc,,,,,\n1800,31-11-2026,,,,\n";
+  const { rows, warnings } = rowsToSales(readCsv(csv), fill);
+  assert.deepEqual(rows.map(r => [r.client, r.number, r.date, r.description, r.amount, r.wallet]), [
+    ["Acme", "INV-0007", "2026-12-01", "Ads", "1500", "W1"],
+    ["Beta", "INV-0008", "2026-12-02", "Ads", "1600", ""],
+    ["", "INV-0009", "2026-12-03", "Banners", "1700", "W2"],
+  ]);
+  assert.equal(warnings.length, 2);
+  // Monthly step, no header (fixed column order), start number/date from the page.
+  const monthly = rowsToSales([["Acme", "", "", "", "100", ""], ["Acme", "", "", "", "100", ""]], { ...fill, step: "month" });
+  assert.deepEqual(monthly.rows.map(r => [r.number, r.date, r.description]), [["INV-0100", "2026-12-01", "Advertising services"], ["INV-0101", "2027-01-01", "Advertising services"]]);
+});
+
+test("pasted tab-separated text and profile lists", () => {
+  assert.deepEqual(readCsv("a\tb, c\td\n1\t2\t3"), [["a", "b, c", "d"], ["1", "2", "3"]]);
+  const withHeader = rowsToParties(readCsv("Company Name,Address,Email,Phone\nAcme,1 Main St,a@acme.com,+1 555\n,No name,,\n"));
+  assert.deepEqual(withHeader.rows, [{ name: "Acme", address: "1 Main St", contact: "a@acme.com · +1 555" }]);
+  assert.equal(withHeader.warnings.length, 1);
+  // A first row that only mentions "Company" inside a name is data, not a header.
+  const noHeader = rowsToParties(readCsv("Example Company Ltd\t2 High St\tx@example.com\nOther Co\t\t"));
+  assert.deepEqual(noHeader.rows.map(r => r.name), ["Example Company Ltd", "Other Co"]);
+});
+
+test("sample sheets read back", async () => {
+  const sales = rowsToSales(await readTable("s.xlsx", await sampleSalesXlsx()), fill);
+  assert.deepEqual(sales.warnings, []);
+  assert.deepEqual(sales.rows.map(r => r.number), ["INV-0001", "INV-0002", "INV-0003", "INV-0004"]);
+  const parties = rowsToParties(await readTable("p.xlsx", await samplePartiesXlsx()));
+  assert.equal(parties.rows.length, 2);
+});
+
+test("service: SALES upload matches/creates clients and wallets; per-row Bill To; bulk import upserts", async () => {
+  const inv = new InvoiceService(new MemoryStore());
+  const setup = await inv.setup();
+  const csv = "Bill To,Amount,Payment Wallet\n7SEARCHPPC,100,SOL\nNew Client Co,200,NEWWALLETADDR\n,300,\n";
+  const parsed = await inv.parseSales("x.csv", Buffer.from(csv).toString("base64"), fill);
+  const after = await inv.setup();
+  const newClient = after.parties.client.find(c => c.name === "New Client Co")!;
+  assert.ok(newClient);
+  assert.deepEqual(parsed.rows.map(r => r.clientId), [setup.parties.client[0].id, newClient.id, null]);
+  assert.equal(parsed.rows[0].walletId, setup.wallets[0].id);
+  assert.ok(after.wallets.some(w => w.address === "NEWWALLETADDR" && parsed.rows[1].walletId === w.id));
+  assert.equal(parsed.rows[2].walletId, null);
+  assert.ok(parsed.warnings.some(w => w.includes("New Client Co")));
+
+  const gen = await inv.generateFrom({ senderId: setup.parties.sender[0].id, clientId: setup.parties.client[0].id, rows: parsed.rows });
+  assert.deepEqual(gen.invoices.map(i => i.billTo), ["7searchppc", "New Client Co", "7searchppc"]);
+
+  const imp = await inv.importParties("client", "list.tsv",
+    Buffer.from("Name\tAddress\tContact\nnew client co\t9 Road, Town\tbill@new.co\nThird Ltd\t3 Lane\t\n7searchppc\t\t\n").toString("base64"));
+  assert.deepEqual([imp.added, imp.updated, imp.unchanged], [1, 1, 1]);
+  const clients = (await inv.setup()).parties.client;
+  assert.equal(clients.find(c => c.id === newClient.id)!.address, "9 Road, Town");
+  assert.equal(clients.find(c => c.name === "7searchppc")!.address, "29079 Whitegate Highland, CA 92346");
+  assert.equal(clients.length, 3);
 });

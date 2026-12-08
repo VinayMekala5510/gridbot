@@ -6,7 +6,11 @@ import { isIsoDate } from "../../shared/invoices";
 import type { DayRecord, FromRow, InvoiceHistoryRow, InvoiceParty, InvoicePartyKind, InvoiceSetup } from "../../shared/invoices";
 import type { Store } from "../store/types";
 import { dayRecordDocx, fromInvoiceDocx, readLogo } from "./docx";
-import { dayTotal, dayWallets, groupByDate, readUpload, sampleXlsx, SheetError } from "./sheet";
+import {
+  dayTotal, dayWallets, groupByDate, readTable, readUpload, rowsToParties, rowsToSales, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx,
+  SheetError,
+} from "./sheet";
+import type { SalesFill } from "./sheet";
 
 export class InvoiceError extends Error {}
 
@@ -104,14 +108,96 @@ export class InvoiceService {
     }
   }
 
-  sample(): Promise<Buffer> {
-    return sampleXlsx();
+  sample(kind: "vendor" | "sales" | "parties" = "vendor"): Promise<Buffer> {
+    return kind === "sales" ? sampleSalesXlsx() : kind === "parties" ? samplePartiesXlsx() : sampleXlsx();
+  }
+
+  /**
+   * SALES upload → rows for the invoice table. Bill To names are matched to saved clients (ignoring case);
+   * a name not saved yet is added as a new client (name only — fill in the address later or bulk import).
+   * Wallets are matched by address, or by label when exactly one wallet has it; a new address is saved too.
+   */
+  async parseSales(fileName: string, base64: string, fill: SalesFill) {
+    const data = Buffer.from(base64, "base64");
+    if (!data.length) throw new InvoiceError("The file is empty");
+    const { rows, warnings } = await this.sheet(async () => rowsToSales(await readTable(fileName, data), fill));
+    const clients = await this.store.listInvoiceParties("client");
+    const wallets = await this.store.listInvoiceWallets();
+    const addedClients: string[] = [];
+    let addedWallets = 0;
+    const out: FromRow[] = [];
+    for (const r of rows) {
+      let clientId: number | null = null;
+      if (r.client) {
+        let c = clients.find(x => x.name.trim().toLowerCase() === r.client.toLowerCase());
+        if (!c) {
+          c = await this.store.saveInvoiceParty({ kind: "client", name: r.client.slice(0, 200), address: "", contact: "", logo: null });
+          clients.push(c);
+          addedClients.push(c.name);
+        }
+        clientId = c.id;
+      }
+      let walletId: number | null = null;
+      if (r.wallet) {
+        const byLabel = wallets.filter(w => w.label.toLowerCase() === r.wallet.toLowerCase());
+        let w = wallets.find(x => x.address === r.wallet) ?? (byLabel.length === 1 ? byLabel[0] : undefined);
+        if (!w) {
+          w = await this.store.saveInvoiceWallet({ label: "Wallet", address: r.wallet.slice(0, 200) });
+          wallets.push(w);
+          addedWallets++;
+        }
+        walletId = w.id;
+      }
+      out.push({ number: r.number, date: r.date, description: r.description, amount: r.amount, walletId, clientId });
+    }
+    if (addedClients.length) {
+      warnings.unshift(`Added ${addedClients.length} new Bill To client${addedClients.length === 1 ? "" : "s"} without an address: ${addedClients.slice(0, 5).join(", ")}${addedClients.length > 5 ? ", …" : ""} — add their details with Edit or Bulk import.`);
+    }
+    if (addedWallets) warnings.unshift(`Saved ${addedWallets} new payment wallet${addedWallets === 1 ? "" : "s"} from the sheet.`);
+    return { rows: out, warnings };
+  }
+
+  /**
+   * Bulk import of companies / clients from a sheet or pasted table. A name already saved (ignoring case)
+   * gets its address and contact updated (blank cells keep the saved value); other names are added.
+   */
+  async importParties(kind: InvoicePartyKind, fileName: string, base64: string) {
+    const data = Buffer.from(base64, "base64");
+    if (!data.length) throw new InvoiceError("Nothing to import");
+    const { rows, warnings } = await this.sheet(async () => rowsToParties(await readTable(fileName, data)));
+    const saved = await this.store.listInvoiceParties(kind);
+    let added = 0, updated = 0, unchanged = 0;
+    for (const r of rows) {
+      const old = saved.find(p => p.name.trim().toLowerCase() === r.name.toLowerCase());
+      if (old) {
+        const address = r.address || old.address, contact = r.contact || old.contact;
+        if (address === old.address && contact === old.contact) { unchanged++; continue; }
+        const p = await this.store.saveInvoiceParty({ id: old.id, kind, name: old.name, address, contact });
+        saved[saved.indexOf(old)] = p;
+        updated++;
+      } else {
+        saved.push(await this.store.saveInvoiceParty({ kind, name: r.name, address: r.address, contact: r.contact, logo: null }));
+        added++;
+      }
+    }
+    return { added, updated, unchanged, warnings };
+  }
+
+  /** Runs a sheet reader, turning its errors into user-facing ones. */
+  private async sheet<T>(read: () => Promise<T>): Promise<T> {
+    try {
+      return await read();
+    } catch (err) {
+      if (err instanceof SheetError) throw new InvoiceError(err.message);
+      throw err;
+    }
   }
 
   /** FROM mode: one invoice per row. */
   async generateFrom(input: { senderId: number; clientId: number; rows: FromRow[] }): Promise<{ batchId: string; invoices: InvoiceHistoryRow[] }> {
     const sender = await this.party(input.senderId, "sender", "Our Company");
-    const client = await this.party(input.clientId, "client", "Bill To");
+    const fallback = await this.party(input.clientId, "client", "Bill To");
+    const clients = new Map((await this.store.listInvoiceParties("client")).map(c => [c.id, c]));
     const wallets = await this.store.listInvoiceWallets();
     const rows = this.checkRows(input.rows);
     const prepared = rows.map((r, i) => {
@@ -119,14 +205,16 @@ export class InvoiceService {
       if (!r.description.trim()) throw new InvoiceError(`${n}: description is required`);
       const wallet = r.walletId ? wallets.find(w => w.id === r.walletId) : null;
       if (r.walletId && !wallet) throw new InvoiceError(`${n}: the selected payment wallet no longer exists`);
-      return { ...r, description: r.description.trim(), amount: positive(`${n}: amount`, r.amount), wallet: wallet ?? null };
+      const client = r.clientId ? clients.get(r.clientId) : fallback;
+      if (!client) throw new InvoiceError(`${n}: the selected Bill To client no longer exists`);
+      return { ...r, client, description: r.description.trim(), amount: positive(`${n}: amount`, r.amount), wallet: wallet ?? null };
     });
     const batchId = this.batchId();
     const out: InvoiceHistoryRow[] = [];
     for (const r of prepared) {
-      const docx = await fromInvoiceDocx({ sender, client, number: r.number, date: r.date, description: r.description, amount: r.amount, wallet: r.wallet });
+      const docx = await fromInvoiceDocx({ sender, client: r.client, number: r.number, date: r.date, description: r.description, amount: r.amount, wallet: r.wallet });
       out.push(await this.store.insertInvoice({
-        mode: "from", batchId, number: r.number, date: r.date, issuer: sender.name, billTo: client.name,
+        mode: "from", batchId, number: r.number, date: r.date, issuer: sender.name, billTo: r.client.name,
         description: r.description, total: r.amount, fileName: `Invoice_${safe(r.number)}_${r.date}.docx`, docx,
       }));
     }

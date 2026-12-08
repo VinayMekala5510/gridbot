@@ -66,12 +66,12 @@ export function Invoices({ notify }: { notify: Notify }) {
   return (
     <div className="page">
       <h1 className="page-title">Invoices</h1>
-      <div className="seg invoice-mode" role="tablist">
-        <button role="tab" aria-selected={mode === "from"} className={mode === "from" ? "on" : ""} onClick={() => setMode("from")}>
-          SALES
+      <div className="seg strong invoice-mode" role="tablist">
+        <button role="tab" aria-selected={mode === "from"} className={`mode-sales${mode === "from" ? " on" : ""}`} onClick={() => setMode("from")}>
+          {mode === "from" && <span aria-hidden="true">✓ </span>}SALES
         </button>
-        <button role="tab" aria-selected={mode === "to"} className={mode === "to" ? "on" : ""} onClick={() => setMode("to")}>
-          VENDOR
+        <button role="tab" aria-selected={mode === "to"} className={`mode-vendor${mode === "to" ? " on" : ""}`} onClick={() => setMode("to")}>
+          {mode === "to" && <span aria-hidden="true">✓ </span>}VENDOR
         </button>
       </div>
       {!setup ? <p className="muted">Loading…</p>
@@ -84,17 +84,88 @@ export function Invoices({ notify }: { notify: Notify }) {
 
 /* ───────────────────────── Saved profiles ───────────────────────── */
 
-const PARTY_TEXT: Record<InvoicePartyKind, { title: string; name: string }> = {
-  sender: { title: "Our Company", name: "Company name" },
-  client: { title: "Bill To", name: "Client name" },
-  company: { title: "Company", name: "Company Name" },
+const PARTY_TEXT: Record<InvoicePartyKind, { title: string; name: string; plural: string }> = {
+  sender: { title: "Our Company", name: "Company name", plural: "companies" },
+  client: { title: "Bill To", name: "Client name", plural: "clients" },
+  company: { title: "Company", name: "Company Name", plural: "companies" },
 };
+
+/** UTF-8 text → base64 (btoa alone breaks on non-Latin characters). */
+function textToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** Excel/CSV file or a table pasted from Excel → many profiles saved at once (same name = updated). */
+function BulkImport({ kind, reload, notify, onDone }: { kind: InvoicePartyKind; reload: () => Promise<void>; notify: Notify; onDone: () => void }) {
+  const [paste, setPaste] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [warnings, setWarnings] = useState<string[]>([]);
+
+  async function send(fileName: string, data: string) {
+    setBusy(true);
+    try {
+      const r = await api<{ added: number; updated: number; unchanged: number; warnings: string[] }>(
+        "/api/invoices/parties/import", "POST", { kind, fileName, data });
+      await reload();
+      setWarnings(r.warnings);
+      notify("ok", `Imported: ${r.added} added, ${r.updated} updated${r.unchanged ? `, ${r.unchanged} already up to date` : ""}.`);
+      if (!r.warnings.length) onDone();
+    } catch (err) {
+      notify("error", (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function upload(file: File | undefined) {
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) return notify("error", "The file must be 8 MB or smaller.");
+    try {
+      await send(file.name, (await readFile(file)).replace(/^data:[^,]*,/u, ""));
+    } catch (err) {
+      notify("error", (err as Error).message);
+    }
+  }
+
+  return (
+    <div className="party-edit">
+      <p className="muted small">
+        Columns: <b>Name</b>, <b>Address</b>, <b>Contact</b> (or separate Email / Phone columns). A name that is already saved
+        gets its address and contact updated; new names are added.
+      </p>
+      <div className="inline wrap">
+        <label className="btn secondary file-btn">
+          {busy ? "Importing…" : "Upload Excel / CSV"}
+          <input type="file" accept=".xlsx,.csv,.tsv,.txt" hidden disabled={busy}
+            onChange={e => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
+        </label>
+        <button type="button" className="btn ghost" onClick={() => download("/api/invoices/sample-parties.xlsx")}>Download Sample Excel</button>
+      </div>
+      <Field label="…or paste rows copied from Excel (Name, Address, Contact)">
+        <textarea rows={4} value={paste} onChange={e => setPaste(e.target.value)} placeholder={"Acme Ltd.\t1 Main St, City\tbilling@acme.com"} />
+      </Field>
+      <button type="button" className="btn primary fit" disabled={busy || !paste.trim()} onClick={() => void send("pasted.tsv", textToBase64(paste))}>
+        Import pasted rows
+      </button>
+      {warnings.length > 0 && (
+        <ul className="invoice-warnings">
+          {warnings.slice(0, 8).map(w => <li key={w}>{w}</li>)}
+          {warnings.length > 8 && <li>…and {warnings.length - 8} more.</li>}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 function PartyPicker({ kind, parties, value, onChange, reload, notify }: {
   kind: InvoicePartyKind; parties: InvoiceParty[]; value: number | null;
   onChange: (id: number) => void; reload: () => Promise<void>; notify: Notify;
 }) {
   const [edit, setEdit] = useState<Partial<InvoiceParty> | null>(null);
+  const [bulk, setBulk] = useState(false);
   const [busy, setBusy] = useState(false);
   const text = PARTY_TEXT[kind];
   const current = parties.find(p => p.id === value) ?? null;
@@ -151,10 +222,14 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify }: {
             {parties.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
           <button type="button" className="btn secondary" disabled={!current} onClick={() => current && setEdit({ ...current })}>Edit</button>
-          <button type="button" className="btn secondary" onClick={() => setEdit({ name: "", address: "", contact: "", logo: null })}>Add</button>
+          <button type="button" className="btn secondary" onClick={() => { setBulk(false); setEdit({ name: "", address: "", contact: "", logo: null }); }}>Add</button>
         </div>
       </Field>
-      {current && !edit && (
+      <button type="button" className="link-btn fit" aria-expanded={bulk} onClick={() => { setEdit(null); setBulk(!bulk); }}>
+        {bulk ? "Close bulk import" : `⇪ Bulk import ${text.plural} (Excel / CSV / paste)`}
+      </button>
+      {bulk && <BulkImport kind={kind} reload={reload} notify={notify} onDone={() => setBulk(false)} />}
+      {current && !edit && !bulk && (
         <div className="party-preview">
           {current.logo && <img src={current.logo} alt="" />}
           <div>
@@ -245,12 +320,22 @@ function WalletManager({ wallets, reload, notify }: { wallets: InvoiceWallet[]; 
 
 /* ───────────────────────── FROM mode ───────────────────────── */
 
+/** +1 Day / +1 Month choice; the selected one is filled with the accent colour. */
+function StepToggle({ step, setStep }: { step: "day" | "month"; setStep: (s: "day" | "month") => void }) {
+  return (
+    <div className="seg strong" role="radiogroup" aria-label="Date step">
+      <button type="button" role="radio" aria-checked={step === "day"} className={step === "day" ? "on" : ""} onClick={() => setStep("day")}>+1 Day</button>
+      <button type="button" role="radio" aria-checked={step === "month"} className={step === "month" ? "on" : ""} onClick={() => setStep("month")}>+1 Month</button>
+    </div>
+  );
+}
+
 function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => Promise<void>; notify: Notify }) {
   const senders = setup.parties.sender;
   const clients = setup.parties.client;
   const [senderId, setSenderId] = useState<number | null>(senders[0]?.id ?? null);
   const [clientId, setClientId] = useState<number | null>(clients[0]?.id ?? null);
-  const [step, setStep] = useState<"day" | "month">("month");
+  const [step, setStep] = useState<"day" | "month">("day");
   const [rows, setRows] = useState<FromRow[]>(() => [{
     number: "INV-0001", date: today(), description: "Advertising services", amount: "", walletId: setup.wallets[0]?.id ?? null,
   }]);
@@ -261,9 +346,41 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
     if (!senders.some(p => p.id === senderId)) setSenderId(senders[0]?.id ?? null);
     if (!clients.some(p => p.id === clientId)) setClientId(clients[0]?.id ?? null);
     const ids = new Set(setup.wallets.map(w => w.id));
-    setRows(rs => rs.some(r => r.walletId !== null && !ids.has(r.walletId))
-      ? rs.map(r => (r.walletId !== null && !ids.has(r.walletId) ? { ...r, walletId: setup.wallets[0]?.id ?? null } : r)) : rs);
+    const clientIds = new Set(clients.map(c => c.id));
+    const stale = (r: FromRow) => (r.walletId != null && !ids.has(r.walletId)) || (r.clientId != null && !clientIds.has(r.clientId));
+    setRows(rs => rs.some(stale) ? rs.map(r => (stale(r) ? {
+      ...r,
+      walletId: r.walletId != null && !ids.has(r.walletId) ? setup.wallets[0]?.id ?? null : r.walletId,
+      clientId: r.clientId != null && !clientIds.has(r.clientId) ? null : r.clientId,
+    } : r)) : rs);
   }, [senders, clients, senderId, clientId, setup.wallets]);
+
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [fileName, setFileName] = useState("");
+
+  /** SALES sheet → replaces the table. Blank numbers/dates continue from the first row's number/date and the +1 Day/Month choice. */
+  async function upload(file: File | undefined) {
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) return notify("error", "The file must be 8 MB or smaller.");
+    setBusy(true);
+    try {
+      const data = (await readFile(file)).replace(/^data:[^,]*,/u, "");
+      const first = rows[0];
+      const r = await api<{ rows: FromRow[]; warnings: string[] }>("/api/invoices/parse-sales", "POST", {
+        fileName: file.name, data, firstNumber: first?.number ?? "", startDate: first?.date ?? "", step, description: first?.description ?? "",
+      });
+      const defaultWallet = setup.wallets[0]?.id ?? null;
+      setRows(r.rows.map(x => ({ ...x, walletId: x.walletId ?? defaultWallet })));
+      setWarnings(r.warnings);
+      setFileName(file.name);
+      await reload(); // new clients / wallets from the sheet
+      notify("ok", `${r.rows.length} invoice row${r.rows.length === 1 ? "" : "s"} loaded from ${file.name}.`);
+    } catch (err) {
+      notify("error", (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const next = (r: FromRow): FromRow => ({
     ...r, number: incrementNumber(r.number), amount: r.amount,
@@ -296,6 +413,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   }
 
   const total = sum(rows.map(r => r.amount));
+  const defaultClient = clients.find(c => c.id === clientId) ?? null;
 
   return (
     <div className="form-grid">
@@ -306,24 +424,55 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
       <Card title="Payment wallet" icon="◈">
         <WalletManager wallets={setup.wallets} reload={reload} notify={notify} />
       </Card>
+      <Card title="Upload invoices" icon="⇪">
+        <p className="muted small">
+          Excel (.xlsx) or CSV, one invoice per row: <b>Bill To</b>, <b>Invoice Number</b>, <b>Date</b>, <b>Description</b>,{" "}
+          <b>Amount</b>, <b>Payment Wallet</b>. Only Amount is required. A blank number or date continues from the row above
+          (+1, and +1 Day / +1 Month as chosen below); a blank Bill To or wallet uses the one selected on this page.
+          A Bill To name that is not saved yet is added as a new client.
+        </p>
+        <div className="inline invoice-tools">
+          <span className="field-label">Blank dates step</span>
+          <StepToggle step={step} setStep={setStep} />
+          <span className="muted small">from {rows[0]?.number || "INV-0001"} on {rows[0] && isIsoDate(rows[0].date) ? displayDate(rows[0].date) : "today"}</span>
+        </div>
+        <div className="inline wrap">
+          <label className="btn secondary file-btn">
+            {busy ? "Reading…" : "Upload Excel / CSV"}
+            <input type="file" accept=".xlsx,.csv,.tsv,.txt" hidden disabled={busy}
+              onChange={e => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
+          </label>
+          <button type="button" className="btn ghost" onClick={() => download("/api/invoices/sample-sales.xlsx")}>Download Sample Excel</button>
+        </div>
+        {fileName && <span className="muted small">Loaded: {fileName} — the table below was replaced.</span>}
+        {warnings.length > 0 && (
+          <ul className="invoice-warnings">
+            {warnings.slice(0, 8).map(w => <li key={w}>{w}</li>)}
+            {warnings.length > 8 && <li>…and {warnings.length - 8} more.</li>}
+          </ul>
+        )}
+      </Card>
       <Card title={`Invoices (${rows.length})`} icon="▤" className="wide">
         <div className="inline invoice-tools">
           <span className="field-label">New rows add</span>
-          <div className="seg">
-            <button type="button" className={step === "day" ? "on" : ""} onClick={() => setStep("day")}>+1 Day</button>
-            <button type="button" className={step === "month" ? "on" : ""} onClick={() => setStep("month")}>+1 Month</button>
-          </div>
+          <StepToggle step={step} setStep={setStep} />
           <span className="muted small">and the next invoice number.</span>
         </div>
         <div className="invoice-table">
           <table>
             <thead>
-              <tr><th>#</th><th>Invoice Number</th><th>Date</th><th>Description</th><th>Amount (USD)</th><th>Payment Wallet</th><th /></tr>
+              <tr><th>#</th><th>Bill To</th><th>Invoice Number</th><th>Date</th><th>Description</th><th>Amount (USD)</th><th>Payment Wallet</th><th /></tr>
             </thead>
             <tbody>
               {rows.map((r, i) => (
                 <tr key={i}>
                   <td className="muted">{i + 1}</td>
+                  <td>
+                    <select value={r.clientId && r.clientId !== clientId ? r.clientId : ""} onChange={e => set(i, { clientId: e.target.value ? Number(e.target.value) : null })}>
+                      <option value="">{defaultClient ? `${defaultClient.name} (default)` : "— default —"}</option>
+                      {clients.filter(c => c.id !== clientId).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                  </td>
                   <td><input value={r.number} onChange={e => set(i, { number: e.target.value })} maxLength={80} /></td>
                   <td><input type="date" value={r.date} onChange={e => set(i, { date: e.target.value })} /></td>
                   <td><input className="wide-input" value={r.description} onChange={e => set(i, { description: e.target.value })} maxLength={500} /></td>
@@ -342,7 +491,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
               ))}
             </tbody>
             <tfoot>
-              <tr><td colSpan={4} className="right">TOTAL</td><td className="mono">USD {money(total)}</td><td colSpan={2} /></tr>
+              <tr><td colSpan={5} className="right">TOTAL</td><td className="mono">USD {money(total)}</td><td colSpan={2} /></tr>
             </tfoot>
           </table>
         </div>

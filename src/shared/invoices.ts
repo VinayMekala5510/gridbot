@@ -51,6 +51,8 @@ export interface FromRow {
   description: string;
   amount: string;
   walletId: number | null;
+  /** Bill To for this row; null/missing = the Bill To chosen at the top of the page. */
+  clientId?: number | null;
 }
 
 /** One payment of a TO-mode day. */
