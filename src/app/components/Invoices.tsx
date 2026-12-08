@@ -134,8 +134,8 @@ function BulkImport({ kind, reload, notify, onDone }: { kind: InvoicePartyKind; 
   return (
     <div className="party-edit">
       <p className="muted small">
-        Columns: <b>Name</b>, <b>Address</b>, <b>Contact</b> (or separate Email / Phone columns). A name that is already saved
-        gets its address and contact updated; new names are added.
+        Only these header columns are read — every other column is ignored: <b>Company Name</b> and <b>Address</b>.
+        A name that is already saved gets its address updated; new names are added.
       </p>
       <div className="inline wrap">
         <label className="btn secondary file-btn">
@@ -145,8 +145,8 @@ function BulkImport({ kind, reload, notify, onDone }: { kind: InvoicePartyKind; 
         </label>
         <button type="button" className="btn ghost" onClick={() => download("/api/invoices/sample-parties.xlsx")}>Download Sample Excel</button>
       </div>
-      <Field label="…or paste rows copied from Excel (Name, Address, Contact)">
-        <textarea rows={4} value={paste} onChange={e => setPaste(e.target.value)} placeholder={"Acme Ltd.\t1 Main St, City\tbilling@acme.com"} />
+      <Field label="…or paste rows copied from Excel, including the header row (Company Name, Address)">
+        <textarea rows={4} value={paste} onChange={e => setPaste(e.target.value)} placeholder={"Company Name\tAddress\nAcme Ltd.\t1 Main St, City"} />
       </Field>
       <button type="button" className="btn primary fit" disabled={busy || !paste.trim()} onClick={() => void send("pasted.tsv", textToBase64(paste))}>
         Import pasted rows
@@ -428,20 +428,16 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
       </Card>
       <Card title="Upload invoices" icon="⇪">
         <p className="muted small">
-          Excel (.xlsx) or CSV with <b>Date</b>, <b>Client</b> (Bill To), <b>Payment Wallet</b>, <b>Amount</b> — optionally also{" "}
-          <b>Invoice Number</b> and <b>Description</b>. Only Amount is required. A blank number or date continues from the row above
-          (+1, and +1 Day / +1 Month as chosen below); a blank description uses the first row&apos;s (Advertising Services);
-          a blank Client or wallet uses the one selected on this page. A client name that is not saved yet is added as a new client.
+          Excel (.xlsx) or CSV. Only these header columns are read — every other column is ignored:{" "}
+          <b>Date</b>, <b>Amount</b>, <b>Wallet Address</b> (or <b>Payment Wallet</b>). Every invoice is billed to the{" "}
+          <b>Bill To</b> selected above ({defaultClient?.name ?? "—"}), so upload one file per client.
+          Invoice numbers start at {rows[0]?.number || "INV-0001"} (the first row of the table) and count up; the description is{" "}
+          &ldquo;{rows[0]?.description || "Advertising Services"}&rdquo;.
         </p>
         <label className="check-row">
           <input type="checkbox" checked={combine} onChange={e => setCombine(e.target.checked)} />
-          <span>Add up payments to the same client on the same date — <b>one invoice per client per day</b></span>
+          <span>Add up payments on the same date — <b>one invoice per day</b></span>
         </label>
-        <div className="inline invoice-tools">
-          <span className="field-label">Blank dates step</span>
-          <StepToggle step={step} setStep={setStep} />
-          <span className="muted small">from {rows[0]?.number || "INV-0001"} on {rows[0] && isIsoDate(rows[0].date) ? displayDate(rows[0].date) : "today"}</span>
-        </div>
         <div className="inline wrap">
           <label className="btn secondary file-btn">
             {busy ? "Reading…" : "Upload Excel / CSV"}
@@ -615,9 +611,10 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
       </Card>
       <Card title="Upload payments" icon="⇪">
         <p className="muted small">
-          Excel (.xlsx) or CSV: <b>Date</b>, <b>Vendor</b>, <b>Payment Wallet</b>, <b>Amount</b> and optional <b>Description</b>.
-          Dates as DD-MM-YYYY or YYYY-MM-DD. Payments to the same vendor on the same date are added together into one voucher.
-          A blank Vendor uses the default vendor above; a vendor name not saved yet is added to the vendor list.
+          Excel (.xlsx) or CSV. Only these header columns are read — every other column is ignored:{" "}
+          <b>Date</b>, <b>Amount</b>, <b>Wallet Address</b> (or <b>Payment Wallet</b>). Dates as DD-MM-YYYY or YYYY-MM-DD.
+          Payments on the same date are added together into one voucher, Paid To the vendor selected above
+          ({defaultVendor?.name ?? "choose one"}), so upload one file per vendor.
         </p>
         <div className="inline wrap">
           <label className="btn secondary file-btn">
@@ -636,7 +633,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
         )}
       </Card>
       <Card title={`Preview (${days.length} voucher${days.length === 1 ? "" : "s"})`} icon="▤" className="wide">
-        {days.length === 0 ? <p className="muted">Upload a file to see one voucher per vendor per date here.</p> : (
+        {days.length === 0 ? <p className="muted">Upload a file to see one voucher per date here.</p> : (
           <div className="invoice-table">
             <table>
               <thead>

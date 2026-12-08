@@ -95,37 +95,15 @@ export class InvoiceService {
   }
 
   /**
-   * VENDOR upload → one voucher per vendor per date (amounts summed), numbered from `firstNumber`.
-   * Vendor names are matched to saved vendors (ignoring case); a name not saved yet is added as a new
-   * vendor (name only). A blank vendor cell leaves `vendorId` null = the default vendor on the page.
+   * VENDOR upload → one voucher per date (amounts summed), numbered from `firstNumber`. Only the Date,
+   * Amount and Wallet Address columns are read; every voucher is Paid To the vendor selected on the page.
    */
   async parseUpload(fileName: string, base64: string, firstNumber: string, description: string) {
     const data = Buffer.from(base64, "base64");
     if (!data.length) throw new InvoiceError("The file is empty");
     const { rows, warnings } = await this.sheet(() => readUpload(fileName, data));
-    const groups = groupByDate(rows, firstNumber.trim(), description.trim() || "Advertising Services");
-    const vendors = await this.store.listInvoiceParties("vendor");
-    const added: string[] = [];
-    const days: (DayRecord & { vendorName: string; total: string; wallets: string[] })[] = [];
-    for (const g of groups) {
-      let vendorId: number | null = null;
-      if (g.vendor) {
-        let v = vendors.find(x => x.name.trim().toLowerCase() === g.vendor.toLowerCase());
-        if (!v) {
-          v = await this.store.saveInvoiceParty({ kind: "vendor", name: g.vendor, address: "", contact: "", logo: null });
-          vendors.push(v);
-          added.push(v.name);
-        }
-        vendorId = v.id;
-      }
-      days.push({
-        number: g.number, date: g.date, description: g.description, vendorId, payments: g.payments,
-        vendorName: vendors.find(v => v.id === vendorId)?.name ?? "", total: dayTotal(g), wallets: dayWallets(g),
-      });
-    }
-    if (added.length) {
-      warnings.unshift(`Added ${added.length} new vendor${added.length === 1 ? "" : "s"} without an address: ${added.slice(0, 5).join(", ")}${added.length > 5 ? ", …" : ""} — add their details with Edit or Bulk import.`);
-    }
+    const days = groupByDate(rows, firstNumber.trim(), description.trim() || "Advertising Services")
+      .map(g => ({ ...g, vendorId: null, total: dayTotal(g), wallets: dayWallets(g) }));
     return { days, rows: rows.length, warnings };
   }
 
@@ -134,30 +112,18 @@ export class InvoiceService {
   }
 
   /**
-   * SALES upload → rows for the invoice table. Bill To names are matched to saved clients (ignoring case);
-   * a name not saved yet is added as a new client (name only — fill in the address later or bulk import).
-   * Wallets are matched by address, or by label when exactly one wallet has it; a new address is saved too.
+   * SALES upload → rows for the invoice table. Only Date, Amount and Wallet Address are read; every invoice
+   * is billed to the Bill To selected on the page. Wallets are matched by address (or by label when exactly
+   * one wallet has it); a new address is saved as a wallet.
    */
   async parseSales(fileName: string, base64: string, fill: SalesFill) {
     const data = Buffer.from(base64, "base64");
     if (!data.length) throw new InvoiceError("The file is empty");
     const { rows, warnings } = await this.sheet(async () => rowsToSales(await readTable(fileName, data), fill, fill.combine ?? false));
-    const clients = await this.store.listInvoiceParties("client");
     const wallets = await this.store.listInvoiceWallets();
-    const addedClients: string[] = [];
     let addedWallets = 0;
     const out: FromRow[] = [];
     for (const r of rows) {
-      let clientId: number | null = null;
-      if (r.client) {
-        let c = clients.find(x => x.name.trim().toLowerCase() === r.client.toLowerCase());
-        if (!c) {
-          c = await this.store.saveInvoiceParty({ kind: "client", name: r.client.slice(0, 200), address: "", contact: "", logo: null });
-          clients.push(c);
-          addedClients.push(c.name);
-        }
-        clientId = c.id;
-      }
       let walletId: number | null = null;
       if (r.wallet) {
         const byLabel = wallets.filter(w => w.label.toLowerCase() === r.wallet.toLowerCase());
@@ -169,10 +135,7 @@ export class InvoiceService {
         }
         walletId = w.id;
       }
-      out.push({ number: r.number, date: r.date, description: r.description, amount: r.amount, walletId, clientId });
-    }
-    if (addedClients.length) {
-      warnings.unshift(`Added ${addedClients.length} new Bill To client${addedClients.length === 1 ? "" : "s"} without an address: ${addedClients.slice(0, 5).join(", ")}${addedClients.length > 5 ? ", …" : ""} — add their details with Edit or Bulk import.`);
+      out.push({ number: r.number, date: r.date, description: r.description, amount: r.amount, walletId, clientId: null });
     }
     if (addedWallets) warnings.unshift(`Saved ${addedWallets} new payment wallet${addedWallets === 1 ? "" : "s"} from the sheet.`);
     return { rows: out, warnings };
@@ -191,13 +154,13 @@ export class InvoiceService {
     for (const r of rows) {
       const old = saved.find(p => p.name.trim().toLowerCase() === r.name.toLowerCase());
       if (old) {
-        const address = r.address || old.address, contact = r.contact || old.contact;
-        if (address === old.address && contact === old.contact) { unchanged++; continue; }
-        const p = await this.store.saveInvoiceParty({ id: old.id, kind, name: old.name, address, contact });
+        const address = r.address || old.address;
+        if (address === old.address) { unchanged++; continue; }
+        const p = await this.store.saveInvoiceParty({ id: old.id, kind, name: old.name, address, contact: old.contact });
         saved[saved.indexOf(old)] = p;
         updated++;
       } else {
-        saved.push(await this.store.saveInvoiceParty({ kind, name: r.name, address: r.address, contact: r.contact, logo: null }));
+        saved.push(await this.store.saveInvoiceParty({ kind, name: r.name, address: r.address, contact: "", logo: null }));
         added++;
       }
     }
