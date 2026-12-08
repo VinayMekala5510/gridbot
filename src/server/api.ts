@@ -56,6 +56,8 @@ const botSchema = z.object({
   unfavourQty: optionalPrice,
   favourStepQty: optionalPrice,
   unfavourStepQty: optionalPrice,
+  recoveryQty: optionalPrice,
+  maxRecoveryLots: z.number().int().min(1).max(1000).nullable().optional(),
 });
 
 function send(res: ServerResponse, status: number, body: unknown) {

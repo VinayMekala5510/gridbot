@@ -23,8 +23,24 @@ export type BotStatus =
   | "error";
 
 export type Side = "buy" | "sell";
-/** squareoff = market order that closes a basket's position (basket-grid only). */
-export type OrderRole = "entry" | "target" | "squareoff";
+/**
+ * squareoff = market order that closes a basket's position (basket-grid only).
+ * recovery = Recovery-grid market order at a basket close (basket-grid only).
+ */
+export type OrderRole = "entry" | "target" | "squareoff" | "recovery";
+
+/** One open Recovery-grid lot: opened at a basket close against the move, closed one lot per later reversal. */
+export interface RecoveryLot {
+  /** buy = long lot (opened on a down close), sell = short lot (opened on an up close). */
+  side: Side;
+  qty: string;
+  price: string;
+  /** Fee paid to open it (taken off its PnL when it closes). */
+  fee: string;
+  /** Basket whose close opened it. */
+  basket: number;
+  time: number;
+}
 
 /**
  * step-grid: the original logic (one grid, stops when all steps are in use).
@@ -62,6 +78,13 @@ export interface BasketView {
   trend: Direction | null;
   /** Favour/Unfavour bots, once closed: continued the trend (favour, 1×) or reversed it (unfavour, 2×). */
   kind: BasketKind | null;
+  /** Recovery-grid trade made when this basket closed (null when none). */
+  recoveryAction: "open" | "close" | null;
+  recoverySide: Side | null;
+  recoveryQty: string;
+  recoveryPrice: string | null;
+  /** PnL of the lot this basket's recovery trade closed (after fees). */
+  recoveryPnl: string | null;
   startedAt: number;
   closedAt: number | null;
 }
@@ -114,6 +137,17 @@ export interface BotConfig {
   /** Order size on each side (Favour/Unfavour bots created before these existed use stepQty). */
   favourStepQty?: string | null;
   unfavourStepQty?: string | null;
+  /**
+   * basket-grid Recovery-grid: qty of one recovery lot (blank / 0 = off) and the most lots that may
+   * be open at once (null = no limit).
+   */
+  recoveryQty?: string | null;
+  maxRecoveryLots?: number | null;
+}
+
+/** True when Recovery-grid is on for this bot. */
+export function hasRecovery(c: BotConfig): boolean {
+  return gridModelOf(c) === "basket-grid" && !!c.recoveryQty && Number(c.recoveryQty) > 0;
 }
 
 /** Order size on a side of a Favour/Unfavour bot (falls back to the shared Per step qty). */
@@ -235,6 +269,18 @@ export interface BotView {
   realizedPnl: string;
   /** basket-grid: total PnL of all basket square-offs (market closes), before fees. */
   squareoffPnl: string;
+  /** basket-grid with Recovery-grid on (null otherwise). */
+  recovery: {
+    /** Completed Recovery RTPs (one per lot close) and their PnL after fees. */
+    rtps: number;
+    pnl: string;
+    lots: RecoveryLot[];
+    /** Open recovery position: long (positive) / short (negative) qty. Never closed by the bot. */
+    position: string;
+    avgPrice: string | null;
+    /** Open lots valued at the last price, after their opening fees. */
+    unrealizedPnl: string;
+  } | null;
   /** basket-grid only. */
   basket: {
     count: number;
@@ -290,6 +336,9 @@ export interface Snapshot {
     rtpPnl: string;
     /** Sum of basket square-off PnL across bots (basket-grid). */
     squareoffPnl: string;
+    /** Sum of Recovery RTP PnL (after fees) and Recovery RTP count across bots. */
+    recoveryPnl: string;
+    recoveryRtps: number;
     realizedPnl: string;
     unrealizedPnl: string;
     fees: string;

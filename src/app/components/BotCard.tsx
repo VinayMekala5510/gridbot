@@ -92,6 +92,8 @@ export function BotCard({ bot, now, notify, onRemoved }: { bot: BotView; now: nu
             <div><dt>Total distance</dt><dd>{fmt(c.totalDistance)}</dd></div>
             <div><dt>Basket distance</dt><dd>{fmt(c.basketDistance)} {sides && <small>(Unfavour {fmt(Number(c.basketDistance) * 2)})</small>}</dd></div>
             {!sides && <div><dt>Baskets</dt><dd>{bot.basket.count} <small>× {fmt(bot.basket.qty)} qty each</small></dd></div>}
+            <div><dt>Recovery Quantity</dt><dd>{c.recoveryQty ? fmt(c.recoveryQty) : "off"}</dd></div>
+            {c.recoveryQty && <div><dt>Max Recovery Lots</dt><dd>{c.maxRecoveryLots ?? "no limit"}</dd></div>}
           </>}
           {sides && <>
             <div><dt>Favour spread</dt><dd>{fmt(c.favourSpread)}</dd></div>
@@ -144,7 +146,7 @@ export function BotCard({ bot, now, notify, onRemoved }: { bot: BotView; now: nu
         </div>
       </div>}
 
-      <div className={`metrics${bot.basket ? " with-basket" : ""}`}>
+      <div className={`metrics${bot.basket ? " with-basket" : ""}${bot.recovery ? " with-recovery" : ""}`}>
         <Metric label="Net PnL" value={fmtPnl(bot.netPnl)} cls={pnlClass(bot.netPnl)} big />
         <Metric label="Roundtrips" value={String(bot.roundtrips)} big />
         <Metric label="Realized" value={fmtPnl(bot.realizedPnl)} cls={pnlClass(bot.realizedPnl)} />
@@ -163,7 +165,23 @@ export function BotCard({ bot, now, notify, onRemoved }: { bot: BotView; now: nu
         {bot.basket && <Metric label={`Square-off PnL (${bot.basket.closed})`} value={bot.basket.closed ? fmtPnl(bot.squareoffPnl) : "—"}
           cls={bot.basket.closed ? pnlClass(bot.squareoffPnl) : ""} sub={bot.basket.closed ? `${bot.basket.closed} basket${bot.basket.closed === 1 ? "" : "s"} closed` : "no basket closed yet"}
           title="Total PnL of the market orders that closed each basket's position, before fees." />}
+        {bot.recovery && (() => {
+          const r = bot.recovery;
+          const pos = Number(r.position);
+          return <Metric label={`Recovery RTP PnL (${r.rtps})`} value={r.rtps ? fmtPnl(r.pnl) : "—"} cls={r.rtps ? pnlClass(r.pnl) : ""}
+            sub={pos ? `open ${pos > 0 ? "long" : "short"} ${fmt(Math.abs(pos))} · ${fmtPnl(r.unrealizedPnl)}` : "recovery position 0"}
+            title="Recovery-grid: total PnL of completed Recovery RTPs (a recovery lot and the trade that closed it), after fees. Kept apart from the grid's RTP PnL." />;
+        })()}
       </div>
+
+      {bot.recovery && Number(bot.recovery.position) !== 0 && (
+        <p className={`hint ${active ? "" : "warn"} recovery-open`}>
+          ⟲ <b>Recovery position:</b> {Number(bot.recovery.position) > 0 ? "LONG" : "SHORT"} {fmt(Math.abs(Number(bot.recovery.position)))} {c.symbol}
+          {" "}({bot.recovery.lots.length} lot{bot.recovery.lots.length === 1 ? "" : "s"}, avg {fmt(bot.recovery.avgPrice)}) · unrealized{" "}
+          <b className={pnlClass(bot.recovery.unrealizedPnl)}>{fmtPnl(bot.recovery.unrealizedPnl)}</b>
+          {active ? " — the bot never closes it on a stop." : " — left open on purpose: close it manually on the exchange."}
+        </p>
+      )}
 
       {bot.basket && <BasketRoute bot={bot} />}
 
@@ -266,6 +284,8 @@ function BasketRoute({ bot }: { bot: BotView }) {
   const path = closed.length ? [closed[0].startZone, ...closed.map(b => b.endZone ?? "?")] : current ? [current.startZone] : [];
   const when = (ms: number) => new Date(ms).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const moved = current && bot.lastPrice ? Math.abs(Number(bot.lastPrice) - Number(current.startPrice)) : null;
+  const rec = bot.recovery;
+  const cols = rec ? 11 : 10;
 
   return (
     <section className="basket-route">
@@ -274,6 +294,7 @@ function BasketRoute({ bot }: { bot: BotView }) {
         <div className="route-totals">
           <span>RTP PnL <b className={`mono ${pnlClass(rtpTotal)}`}>{fmtPnl(rtpTotal)}</b></span>
           <span>Square-off PnL <b className={`mono ${pnlClass(sqTotal)}`}>{fmtPnl(sqTotal)}</b></span>
+          {rec && <span>Recovery RTP PnL <b className={`mono ${pnlClass(rec.pnl)}`}>{fmtPnl(rec.pnl)}</b> <small>({rec.rtps})</small></span>}
           <span>Baskets closed <b className="mono">{closed.length}</b></span>
         </div>
       </div>
@@ -294,7 +315,7 @@ function BasketRoute({ bot }: { bot: BotView }) {
           <table>
             <thead><tr>
               <th>#</th><th>Route</th><th>Why closed</th><th>Start → end price</th><th>RTPs</th><th>RTP PnL</th>
-              <th>Square-off</th><th>Square-off PnL</th><th>Basket total</th><th>Closed</th>
+              <th>Square-off</th><th>Square-off PnL</th>{rec && <th>Recovery</th>}<th>Basket total</th><th>Closed</th>
             </tr></thead>
             <tbody>
               {closed.map(b => {
@@ -312,6 +333,10 @@ function BasketRoute({ bot }: { bot: BotView }) {
                       : <small>position was 0</small>}
                       <Carry b={b} next={(rows ?? []).find(n => n.index === b.index + 1) ?? (current?.index === b.index + 1 ? current : undefined)} /></td>
                     <td className="mono"><b className={pnlClass(b.squareoffPnl)}>{fmtPnl(b.squareoffPnl)}</b></td>
+                    {rec && <td className="mono">{b.recoveryAction && b.recoverySide
+                      ? <><span className={b.recoverySide}>{b.recoverySide.toUpperCase()}</span> {fmt(b.recoveryQty)} @ {fmt(b.recoveryPrice)}
+                        <br /><small>{b.recoveryAction === "open" ? "opens a lot" : <>closes a lot · <b className={pnlClass(b.recoveryPnl ?? 0)}>{fmtPnl(b.recoveryPnl ?? 0)}</b></>}</small></>
+                      : <small>—</small>}</td>}
                     <td className="mono"><b className={pnlClass(total)}>{fmtPnl(total)}</b></td>
                     <td className="mono">{b.closedAt ? when(b.closedAt) : "—"}</td>
                   </tr>
@@ -329,11 +354,12 @@ function BasketRoute({ bot }: { bot: BotView }) {
                   <td className="mono"><b className={pnlClass(current.rtpPnl)}>{fmtPnl(current.rtpPnl)}</b></td>
                   <td className="mono"><small>holding {fmt(bot.openExposure)}</small><Carry b={current} /></td>
                   <td className="mono">—</td>
+                  {rec && <td className="mono">—</td>}
                   <td className="mono">—</td>
                   <td className="mono"><small>since {when(current.startedAt)}</small></td>
                 </tr>
               )}
-              {!closed.length && !current && <tr><td colSpan={10} className="empty">No baskets yet.</td></tr>}
+              {!closed.length && !current && <tr><td colSpan={cols} className="empty">No baskets yet.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -472,7 +498,7 @@ function TradeHistory({ bot }: { bot: BotView }) {
   const [rows, setRows] = useState<TradeView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [side, setSide] = useState<"all" | "buy" | "sell">("all");
-  const [role, setRole] = useState<"all" | "entry" | "target" | "squareoff">("all");
+  const [role, setRole] = useState<"all" | "entry" | "target" | "squareoff" | "recovery">("all");
   const fillCount = bot.fillSummary.buyCount + bot.fillSummary.sellCount;
   useEffect(() => {
     let cancelled = false;
@@ -509,7 +535,7 @@ function TradeHistory({ bot }: { bot: BotView }) {
           {(["all", "buy", "sell"] as const).map(s => <button key={s} className={side === s ? "on" : ""} aria-pressed={side === s} onClick={() => setSide(s)}>{s === "all" ? "All" : s === "buy" ? "Buy" : "Sell"}</button>)}
         </div>
         <div className="seg" role="group" aria-label="Filter by type">
-          {(bot.basket ? ["all", "entry", "target", "squareoff"] as const : ["all", "entry", "target"] as const).map(r => <button key={r} className={role === r ? "on" : ""} aria-pressed={role === r} onClick={() => setRole(r)}>{r === "all" ? "All types" : r === "entry" ? "Entries" : r === "target" ? "Targets" : "Square-offs"}</button>)}
+          {(bot.recovery ? ["all", "entry", "target", "squareoff", "recovery"] as const : bot.basket ? ["all", "entry", "target", "squareoff"] as const : ["all", "entry", "target"] as const).map(r => <button key={r} className={role === r ? "on" : ""} aria-pressed={role === r} onClick={() => setRole(r)}>{r === "all" ? "All types" : r === "entry" ? "Entries" : r === "target" ? "Targets" : r === "squareoff" ? "Square-offs" : "Recovery"}</button>)}
         </div>
         <button className="btn ghost small" onClick={downloadCsv}>Download CSV</button>
       </div>
@@ -526,7 +552,7 @@ function TradeHistory({ bot }: { bot: BotView }) {
             <td className="mono">{tradeTime(t.time)}</td>
             <td>{symbol}</td>
             <td className={t.side}>{t.side.toUpperCase()}</td>
-            <td>{t.role === "squareoff" ? "Square-off" : <>{t.role === "entry" ? "Entry" : "Target"} · L{t.level > 0 ? `+${t.level}` : t.level}</>}</td>
+            <td>{t.role === "squareoff" ? "Square-off" : t.role === "recovery" ? "Recovery" : <>{t.role === "entry" ? "Entry" : "Target"} · L{t.level > 0 ? `+${t.level}` : t.level}</>}</td>
             <td className="mono">{fmt(t.price)}</td>
             <td className="mono">{fmt(t.qty)}</td>
             <td className="mono">{fmt(t.value)}</td>

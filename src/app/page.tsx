@@ -198,6 +198,7 @@ export default function Dashboard() {
           <section className="overview">
             <div className="stat"><span>RTP PnL</span><b className={`mono ${pnlClass(snap?.totals.rtpPnl ?? 0)}`}>{snap ? fmtPnl(snap.totals.rtpPnl) : "—"}</b><small>completed roundtrips, all bots</small></div>
             <div className="stat"><span>Square-off PnL</span><b className={`mono ${pnlClass(snap?.totals.squareoffPnl ?? 0)}`}>{snap ? fmtPnl(snap.totals.squareoffPnl) : "—"}</b><small>basket square-offs, all basket-grid bots</small></div>
+            <div className="stat"><span>Recovery RTP PnL</span><b className={`mono ${pnlClass(snap?.totals.recoveryPnl ?? 0)}`}>{snap ? fmtPnl(snap.totals.recoveryPnl) : "—"}</b><small>{snap ? `${snap.totals.recoveryRtps} Recovery RTP${snap.totals.recoveryRtps === 1 ? "" : "s"}, after fees` : "Recovery-grid, all bots"}</small></div>
             <div className="stat"><span>Running bots</span><b className="mono">{snap ? snap.totals.runningBots : "—"}</b><small>of {snap?.totals.totalBots ?? 0} on dashboard</small></div>
             <div className="stat"><span>Completed roundtrips</span><b className="mono">{snap ? snap.totals.roundtrips : "—"}</b><small>entry + target both filled</small></div>
             <button className="kill-all" onClick={killAll} disabled={killing || !snap}>

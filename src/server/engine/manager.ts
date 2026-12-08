@@ -1,6 +1,6 @@
 import Decimal from "decimal.js";
 import { exchangeInfo } from "../../shared/exchanges";
-import { STOPPED_STATUSES, basketCount, gridModelOf, hasSides, sideMaxQty } from "../../shared/types";
+import { STOPPED_STATUSES, basketCount, gridModelOf, hasRecovery, hasSides, sideMaxQty } from "../../shared/types";
 import type { AccountView, BasketView, BotConfig, ExchangeId, RoundtripView, Snapshot, TradeView } from "../../shared/types";
 import { decryptSecret, encryptSecret, maskKey } from "../crypto";
 import { HyperliquidAccount, HyperliquidAdapter, validateAddress, validatePrivateKey, verifyHyperliquidKey } from "../exchanges/hyperliquid";
@@ -218,6 +218,8 @@ export class BotManager {
         status: rec.status, reason: rec.statusReason, rtpPnl: rec.realizedPnl, roundtrips: rec.roundtrips,
         squareoffPnl: isBasket ? rec.squareoffPnl : null, basketsClosed: isBasket ? view?.basket?.closed ?? 0 : null,
         netPosition: qty("buy").minus(qty("sell")).toFixed(),
+        recovery: view?.recovery ? { position: view.recovery.position, lots: view.recovery.lots.length, avgPrice: view.recovery.avgPrice,
+          rtps: view.recovery.rtps, pnl: view.recovery.pnl } : null,
         ordersStillOpen: view ? view.openEntries.length + view.openTargets.length : 0,
         time: rec.stoppedAt ?? Date.now(),
       }));
@@ -237,6 +239,7 @@ export class BotManager {
       config.totalDistance = null; config.basketDistance = null;
       for (const k of SIDE_FIELDS) config[k] = null;
       config.favourQty = null; config.unfavourQty = null;
+      config.recoveryQty = null; config.maxRecoveryLots = null;
     } else if (SIDE_FIELDS.some(k => config[k])) {
       // Favour/Unfavour basket-grid: the single spread/target/qty/step fields are not used; they mirror
       // the Favour settings (and Favour + Unfavour max basket qty) so every stored bot keeps a complete config.
@@ -254,6 +257,20 @@ export class BotManager {
         config.favourQty = sideMaxQty(config, "favour");
         config.unfavourQty = sideMaxQty(config, "unfavour");
         config.mmQty = new Decimal(config.favourQty).plus(config.unfavourQty).toFixed();
+      }
+    }
+    // Recovery-grid (basket-grid only): blank or 0 = off.
+    if (config.gridModel === "basket-grid") {
+      const rq = config.recoveryQty ? new Decimal(config.recoveryQty) : null;
+      if (!rq || rq.isZero()) {
+        config.recoveryQty = null; config.maxRecoveryLots = null;
+      } else {
+        config.recoveryQty = rq.toFixed();
+        if (config.maxRecoveryLots !== null && config.maxRecoveryLots !== undefined &&
+          (!Number.isInteger(config.maxRecoveryLots) || config.maxRecoveryLots < 1)) {
+          throw new UserError("Max Recovery Lots must be a whole number of at least 1 (leave it blank for no limit)");
+        }
+        config.maxRecoveryLots = config.maxRecoveryLots ?? null;
       }
     }
     validateNumbers(config);
@@ -279,8 +296,12 @@ export class BotManager {
     const adapter = this.adapterFor(config, account);
     const draft: BotRecord = {
       id: 0, config, status: "idle", statusReason: null, entryFilledQty: "0", roundtrips: 0, realizedPnl: "0",
-      squareoffPnl: "0", fees: "0", lastPrice: null, fillCursor: Date.now(), createdAt: Date.now(), stoppedAt: null,
+      squareoffPnl: "0", recoveryRtps: 0, recoveryPnl: "0", recoveryLots: [],
+      fees: "0", lastPrice: null, fillCursor: Date.now(), createdAt: Date.now(), stoppedAt: null,
     };
+    if (hasRecovery(config) && adapter.preflight) {
+      throw new UserError(`Recovery-grid needs a venue that can go short: ${exchangeInfo(config.exchange).label} is a spot market. Leave Recovery Quantity blank`);
+    }
     let levels;
     let price: Decimal;
     try {
@@ -298,6 +319,7 @@ export class BotManager {
     try {
       // Every order size the bot will use must be valid on the venue (min size, decimals, min value).
       const sizes = hasSides(config) ? [config.favourStepQty!, config.unfavourStepQty!] : [config.stepQty];
+      if (hasRecovery(config)) sizes.push(config.recoveryQty!);
       for (const size of sizes) {
         await adapter.validateOrder(config.symbol, lowestTarget.gt(0) ? Decimal.min(lowest, lowestTarget) : lowest, new Decimal(size));
       }
@@ -413,6 +435,8 @@ export class BotManager {
         netPnl: bots.reduce((s, b) => s.plus(b.netPnl), new Decimal(0)).toFixed(),
         rtpPnl: sum(bots.map(b => b.realizedPnl)),
         squareoffPnl: sum(bots.map(b => b.squareoffPnl)),
+        recoveryPnl: sum(bots.map(b => b.recovery?.pnl ?? "0")),
+        recoveryRtps: bots.reduce((s, b) => s + (b.recovery?.rtps ?? 0), 0),
         realizedPnl: sum(bots.map(b => b.realizedPnl)),
         unrealizedPnl: sum(bots.map(b => b.unrealizedPnl)),
         fees: sum(bots.map(b => b.fees)),

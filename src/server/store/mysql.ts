@@ -1,6 +1,6 @@
 import Decimal from "decimal.js";
 import mysql, { type Pool, type RowDataPacket, type ResultSetHeader } from "mysql2/promise";
-import type { BotConfig, BotStatus, OrderStatus } from "../../shared/types";
+import type { BotConfig, BotStatus, OrderStatus, RecoveryLot } from "../../shared/types";
 import type {
   AccountRecord, AlertRecord, BasketPatch, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
   OrderPatch, OrderRecord, RoundtripRecord, Store,
@@ -160,6 +160,16 @@ const ADDED_COLUMNS: { table: string; column: string; ddl: string }[] = [
   { table: "bots", column: "unfavour_step_qty", ddl: "DECIMAL(38,18) NULL" },
   { table: "baskets", column: "trend", ddl: "VARCHAR(4) NULL" },
   { table: "baskets", column: "kind", ddl: "VARCHAR(10) NULL" },
+  { table: "bots", column: "recovery_qty", ddl: "DECIMAL(38,18) NULL" },
+  { table: "bots", column: "max_recovery_lots", ddl: "INT NULL" },
+  { table: "bots", column: "recovery_rtps", ddl: "INT NOT NULL DEFAULT 0" },
+  { table: "bots", column: "recovery_pnl", ddl: "DECIMAL(38,18) NOT NULL DEFAULT 0" },
+  { table: "bots", column: "recovery_lots", ddl: "TEXT NULL" },
+  { table: "baskets", column: "recovery_action", ddl: "VARCHAR(8) NULL" },
+  { table: "baskets", column: "recovery_side", ddl: "VARCHAR(4) NULL" },
+  { table: "baskets", column: "recovery_qty", ddl: "DECIMAL(38,18) NOT NULL DEFAULT 0" },
+  { table: "baskets", column: "recovery_price", ddl: "DECIMAL(38,18) NULL" },
+  { table: "baskets", column: "recovery_pnl", ddl: "DECIMAL(38,18) NULL" },
 ];
 
 type Row = RowDataPacket & Record<string, unknown>;
@@ -181,12 +191,16 @@ function botFromRow(r: Row): BotRecord {
     favourSpread: decOrNull(r.favour_spread), favourTargetSpread: decOrNull(r.favour_target_spread), favourQty: decOrNull(r.favour_qty),
     unfavourSpread: decOrNull(r.unfavour_spread), unfavourTargetSpread: decOrNull(r.unfavour_target_spread), unfavourQty: decOrNull(r.unfavour_qty),
     favourStepQty: decOrNull(r.favour_step_qty), unfavourStepQty: decOrNull(r.unfavour_step_qty),
+    recoveryQty: decOrNull(r.recovery_qty),
+    maxRecoveryLots: r.max_recovery_lots === null || r.max_recovery_lots === undefined ? null : Number(r.max_recovery_lots),
   };
   return {
     id: Number(r.id), config, status: r.status as BotStatus,
     statusReason: r.status_reason === null ? null : String(r.status_reason),
     entryFilledQty: dec(r.entry_filled_qty), roundtrips: Number(r.roundtrips),
-    realizedPnl: dec(r.realized_pnl), squareoffPnl: dec(r.squareoff_pnl ?? 0), fees: dec(r.fees), lastPrice: decOrNull(r.last_price),
+    realizedPnl: dec(r.realized_pnl), squareoffPnl: dec(r.squareoff_pnl ?? 0), fees: dec(r.fees),
+    recoveryRtps: Number(r.recovery_rtps ?? 0), recoveryPnl: dec(r.recovery_pnl ?? 0),
+    recoveryLots: r.recovery_lots ? JSON.parse(String(r.recovery_lots)) as RecoveryLot[] : [], lastPrice: decOrNull(r.last_price),
     fillCursor: Number(r.fill_cursor), createdAt: ms(r.created_at), stoppedAt: msOrNull(r.stopped_at),
   };
 }
@@ -215,11 +229,14 @@ const BOT_COLUMNS: Record<keyof BotPatch, string> = {
   status: "status", statusReason: "status_reason", entryFilledQty: "entry_filled_qty",
   roundtrips: "roundtrips", realizedPnl: "realized_pnl", squareoffPnl: "squareoff_pnl", fees: "fees", lastPrice: "last_price",
   fillCursor: "fill_cursor", stoppedAt: "stopped_at",
+  recoveryRtps: "recovery_rtps", recoveryPnl: "recovery_pnl", recoveryLots: "recovery_lots",
 };
 const BASKET_COLUMNS: Record<keyof BasketPatch, string> = {
   status: "status", endPrice: "end_price", endZone: "end_zone", reason: "reason", roundtrips: "roundtrips",
   rtpPnl: "rtp_pnl", squareoffSide: "squareoff_side", squareoffQty: "squareoff_qty", squareoffPrice: "squareoff_price",
   squareoffPnl: "squareoff_pnl", closedAt: "closed_at", kind: "kind",
+  recoveryAction: "recovery_action", recoverySide: "recovery_side", recoveryQty: "recovery_qty",
+  recoveryPrice: "recovery_price", recoveryPnl: "recovery_pnl",
 };
 
 function basketFromRow(r: Row): BasketRecord {
@@ -233,6 +250,9 @@ function basketFromRow(r: Row): BasketRecord {
     carryInSide: (r.carry_in_side ?? null) as BasketRecord["carryInSide"], carryInQty: dec(r.carry_in_qty ?? 0),
     carryInPrice: decOrNull(r.carry_in_price),
     trend: (r.trend ?? null) as BasketRecord["trend"], kind: (r.kind ?? null) as BasketRecord["kind"],
+    recoveryAction: (r.recovery_action ?? null) as BasketRecord["recoveryAction"],
+    recoverySide: (r.recovery_side ?? null) as BasketRecord["recoverySide"], recoveryQty: dec(r.recovery_qty ?? 0),
+    recoveryPrice: decOrNull(r.recovery_price), recoveryPnl: decOrNull(r.recovery_pnl),
     startedAt: ms(r.started_at), closedAt: msOrNull(r.closed_at),
   };
 }
@@ -310,18 +330,20 @@ export class MysqlStore implements Store {
       `INSERT INTO bots (name, exchange, mode, account_id, symbol, spread, target_spread, steps, step_qty, mm_qty,
         upper_limit, lower_limit, entry_price, grid_model, total_distance, basket_distance,
         favour_spread, favour_target_spread, favour_qty, unfavour_spread, unfavour_target_spread, unfavour_qty,
-        favour_step_qty, unfavour_step_qty, status, fill_cursor, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        favour_step_qty, unfavour_step_qty, recovery_qty, max_recovery_lots, status, fill_cursor, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [c.name, c.exchange, c.mode, c.accountId, c.symbol, c.spread, c.targetSpread, c.steps, c.stepQty, c.mmQty,
         c.upperLimit, c.lowerLimit, c.entryPrice, c.gridModel ?? "step-grid", c.totalDistance ?? null, c.basketDistance ?? null,
         c.favourSpread ?? null, c.favourTargetSpread ?? null, c.favourQty ?? null,
         c.unfavourSpread ?? null, c.unfavourTargetSpread ?? null, c.unfavourQty ?? null,
-        c.favourStepQty ?? null, c.unfavourStepQty ?? null, status, now, new Date(now)]);
+        c.favourStepQty ?? null, c.unfavourStepQty ?? null, c.recoveryQty ?? null, c.maxRecoveryLots ?? null,
+        status, now, new Date(now)]);
     const [rows] = await this.pool.execute<Row[]>("SELECT * FROM bots WHERE id = ?", [res.insertId]);
     return botFromRow(rows[0]);
   }
   async updateBot(id: number, patch: BotPatch) {
-    const { sets, values } = patchSql(patch, BOT_COLUMNS);
+    const row = patch.recoveryLots ? { ...patch, recoveryLots: JSON.stringify(patch.recoveryLots) } : patch;
+    const { sets, values } = patchSql(row, BOT_COLUMNS);
     if (!sets.length) return;
     await this.pool.execute(`UPDATE bots SET ${sets.join(", ")} WHERE id = ?`, [...values, id] as never[]);
   }
@@ -411,11 +433,12 @@ export class MysqlStore implements Store {
     const [res] = await this.pool.execute<ResultSetHeader>(
       `INSERT INTO baskets (bot_id, idx, status, start_price, start_zone, end_price, end_zone, reason, roundtrips, rtp_pnl,
         squareoff_side, squareoff_qty, squareoff_price, squareoff_pnl, carry_in_side, carry_in_qty, carry_in_price, trend, kind,
-        started_at, closed_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        recovery_action, recovery_side, recovery_qty, recovery_price, recovery_pnl, started_at, closed_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [b.botId, b.index, b.status, b.startPrice, b.startZone, b.endPrice, b.endZone, b.reason, b.roundtrips, b.rtpPnl,
         b.squareoffSide, b.squareoffQty, b.squareoffPrice, b.squareoffPnl, b.carryInSide, b.carryInQty, b.carryInPrice,
-        b.trend, b.kind, new Date(b.startedAt), date(b.closedAt)]);
+        b.trend, b.kind, b.recoveryAction, b.recoverySide, b.recoveryQty, b.recoveryPrice, b.recoveryPnl,
+        new Date(b.startedAt), date(b.closedAt)]);
     return { ...b, id: res.insertId };
   }
   async updateBasket(id: number, patch: BasketPatch) {

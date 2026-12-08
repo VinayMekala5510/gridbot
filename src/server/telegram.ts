@@ -156,12 +156,17 @@ export function botStoppedMessage(b: {
   squareoffPnl: string | null; basketsClosed: number | null;
   /** The bot's own net position from its fills (positive = long), in the bot's qty units. */
   netPosition: string;
+  /** Recovery-grid bots: the recovery position the bot leaves open on purpose (included in netPosition). */
+  recovery?: { position: string; lots: number; avgPrice: string | null; rtps: number; pnl: string } | null;
   /** Orders the exchange did not confirm as canceled. */
   ordersStillOpen: number;
   time: number;
 }): string {
   const when = new Date(b.time).toISOString().replace("T", " ").slice(0, 19);
-  const pos = Number(b.netPosition);
+  const rec = b.recovery ?? null;
+  const recPos = rec ? Number(rec.position) : 0;
+  // Grid position = everything the bot holds minus the recovery position (reported on its own line).
+  const pos = Number((Number(b.netPosition) - recPos).toPrecision(12));
   const lines = [
     `⛔ <b>Bot stopped · ${esc(b.name)}</b>`,
     `${esc(b.symbol)} · ${esc(b.exchangeLabel)} · ${b.mode === "live" ? "LIVE" : "PAPER"} · ${esc(b.gridModel)}`,
@@ -173,7 +178,11 @@ export function botStoppedMessage(b: {
     b.squareoffPnl !== null ? `<b>Square-off PnL:</b> ${signed(b.squareoffPnl)} (${b.basketsClosed ?? 0} basket${b.basketsClosed === 1 ? "" : "s"} closed)` : "",
     Math.abs(pos) > 1e-12
       ? `\n⚠️ <b>Open position:</b> ${pos > 0 ? "LONG" : "SHORT"} ${esc(String(Math.abs(pos)))} ${esc(b.symbol)} is still open${b.mode === "live" ? " on the exchange — close it there if you don't want to keep it" : " (paper)"}.`
-      : "Open position: none",
+      : rec ? "Grid position: none" : "Open position: none",
+    rec ? `<b>Recovery RTP PnL:</b> ${signed(rec.pnl)} (${rec.rtps} Recovery RTP${rec.rtps === 1 ? "" : "s"})` : "",
+    rec && Math.abs(recPos) > 1e-12
+      ? `⚠️ <b>Recovery position left open:</b> ${recPos > 0 ? "LONG" : "SHORT"} ${esc(String(Math.abs(recPos)))} ${esc(b.symbol)} (${rec.lots} lot${rec.lots === 1 ? "" : "s"}${rec.avgPrice ? `, avg ${esc(rec.avgPrice)}` : ""}) — the bot does not close it; close it manually.`
+      : "",
     b.ordersStillOpen > 0 ? `⚠️ <b>${b.ordersStillOpen} order(s)</b> could not be canceled yet — the bot keeps retrying; check the exchange.` : "",
     "",
     `${when} UTC · Gridbot`,

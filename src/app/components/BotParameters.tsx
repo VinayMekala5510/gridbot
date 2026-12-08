@@ -18,6 +18,7 @@ const empty = {
   gridModel: "step-grid" as GridModel, totalDistance: "", basketDistance: "",
   favourSpread: "", favourTargetSpread: "", favourStepQty: "",
   unfavourSpread: "", unfavourTargetSpread: "", unfavourStepQty: "",
+  recoveryQty: "", maxRecoveryLots: "",
 };
 const SIDE_KEYS = ["favourSpread", "favourTargetSpread", "favourStepQty", "unfavourSpread", "unfavourTargetSpread", "unfavourStepQty"] as const;
 
@@ -95,6 +96,9 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
   const fStep = n(form.favourStepQty), uStep = n(form.unfavourStepQty);
   // Max basket qty per side = Steps × that side's Qty.
   const fQty = steps * fStep, uQty = steps * uStep;
+  // Recovery-grid: blank or 0 = off.
+  const recQty = n(form.recoveryQty), recMax = n(form.maxRecoveryLots);
+  const recoveryOn = isBasket && Number.isFinite(recQty) && recQty > 0;
   const maxEntries = steps1(n(form.mmQty));
   const ok = (...xs: number[]) => xs.every(Number.isFinite);
 
@@ -132,6 +136,8 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
         // basket-grid uses the Favour/Unfavour settings instead of the single spread/target/qty.
         spread: isBasket ? null : form.spread, targetSpread: isBasket ? null : form.targetSpread, mmQty: isBasket ? null : form.mmQty, stepQty: isBasket ? null : form.stepQty,
         ...Object.fromEntries(SIDE_KEYS.map(k => [k, isBasket ? form[k] : null])),
+        recoveryQty: isBasket && form.recoveryQty.trim() ? form.recoveryQty.trim() : null,
+        maxRecoveryLots: isBasket && recoveryOn && form.maxRecoveryLots.trim() ? Number(form.maxRecoveryLots) : null,
       });
       notify("ok", `Bot "${form.name}" added and started.`);
       setForm(f => ({ ...f, name: "" }));
@@ -230,6 +236,14 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
             <Num label="Unfavour target spread" info="Profit distance for entries filled on the Unfavour side." value={form.unfavourTargetSpread} onChange={set("unfavourTargetSpread")} />
             <Num label="Unfavour Per Step Qty" info="Order size of each entry on the Unfavour side (e.g. smaller than the Favour side). The Unfavour side of a basket may hold Steps × Unfavour Per Step Qty; when it is full the basket is squared off." value={form.unfavourStepQty} onChange={set("unfavourStepQty")} />
           </Card>
+          <Card title="Recovery-grid" icon="⟲">
+            <p className="hint">Counter-trend lots at each basket close (distance hit or qty full), one lot at a time: an up close <b>sells</b> one lot, a down close <b>buys</b> one lot. A close against the open recovery position buys/sells back its most recent lot instead — one <b>Recovery RTP</b>. Not on the final Total Distance stop. The bot <b>never closes</b> the recovery position itself, even when it stops — close it manually.</p>
+            <Num label="Recovery Quantity" info="Qty of one recovery lot, traded at market (0.2% IOC price cap). Leave blank or 0 to keep Recovery-grid off." value={form.recoveryQty} onChange={set("recoveryQty")} />
+            <Field label="Max Recovery Lots" info="Most recovery lots that may be open at once (e.g. 3). Blank = no limit.">
+              <input type="number" min={1} step={1} value={form.maxRecoveryLots} onChange={set("maxRecoveryLots")} placeholder="No limit" disabled={!recoveryOn} />
+            </Field>
+            {recoveryOn && form.exchange === "binance" && <p className="hint warn">Binance here is a spot market and cannot go short, so Recovery-grid is not available on it.</p>}
+          </Card>
         </>}
 
         <Card title="Risk / Limits" icon="⛨">
@@ -261,6 +275,7 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
               <div><dt>Unfavour basket</dt><dd>{ok(bd) ? `closes after ${r(bd * 2)}` : "—"}</dd></div>
               <div><dt>Unfavour basket limit</dt><dd>{steps > 0 && ok(uStep) ? `${steps} steps × ${r(uStep)} Unfavour Per Step Qty = ${r(uQty)} total qty` : "—"}</dd></div>
               <div><dt>First basket</dt><dd>{ok(entry, bd) ? `Favour both ways: closes at ${r(entry + bd)} or ${r(entry - bd)}` : "—"}</dd></div>
+              <div><dt>Recovery-grid</dt><dd>{recoveryOn ? `1 lot of ${r(recQty)} per basket close · ${Number.isFinite(recMax) && recMax > 0 ? `max ${Math.trunc(recMax)} lots (${r(Math.trunc(recMax) * recQty)} qty)` : "no lot limit"}` : "off"}</dd></div>
             </>}
             <div><dt>Open at once</dt><dd>{Number.isFinite(steps) ? `${Math.min(3, steps)} buy + ${Math.min(3, steps)} sell` : "—"}</dd></div>
             {!isBasket && <>

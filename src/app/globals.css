@@ -178,7 +178,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .btn.danger:hover:not(:disabled) { background: var(--danger); color: #fff; }
 
 /* ── Overview ── */
-.overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(240px, 1.2fr); gap: 12px; margin-bottom: 22px; }
+.overview { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(240px, 1.2fr); gap: 12px; margin-bottom: 22px; }
 .pnl-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .pnl-pair small { display: block; }
 .pnl-pair b { font-size: 20px !important; }
@@ -467,3 +467,9 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .route-table td small.kind-tag.favour { color: var(--buy); }
 .route-table td small.kind-tag.unfavour { color: var(--live); }
 .volume.sides { display: grid; gap: 10px; }
+
+/* Recovery-grid */
+.metrics.with-basket.with-recovery { grid-template-columns: repeat(2, minmax(0, 1fr)) repeat(7, minmax(0, 1fr)); }
+@media (max-width: 1100px) { .metrics.with-basket.with-recovery { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .metrics.with-basket.with-recovery { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.recovery-open { margin: 10px 0 0; }

@@ -1,3 +1,4 @@
+import type { RecoveryLot } from "../../shared/types";
 import type { BasketKind, BasketReason, BotConfig, Direction, BotStatus, ExchangeId, OrderRole, OrderStatus, Side } from "../../shared/types";
 
 export interface AccountRecord {
@@ -20,6 +21,10 @@ export interface BotRecord {
   realizedPnl: string;
   /** basket-grid: total PnL of basket square-offs. */
   squareoffPnl: string;
+  /** Recovery-grid: completed Recovery RTPs, their PnL (after fees) and the lots still open. */
+  recoveryRtps: number;
+  recoveryPnl: string;
+  recoveryLots: RecoveryLot[];
   fees: string;
   lastPrice: string | null;
   /** Exchange fill-history cursor (ms) used to resume live bots after a restart. */
@@ -104,6 +109,12 @@ export interface BasketRecord {
   carryInPrice: string | null;
   trend: Direction | null;
   kind: BasketKind | null;
+  /** Recovery-grid trade at this basket's close ("sending" while the order is in flight). */
+  recoveryAction: "open" | "close" | "sending" | null;
+  recoverySide: Side | null;
+  recoveryQty: string;
+  recoveryPrice: string | null;
+  recoveryPnl: string | null;
   startedAt: number;
   closedAt: number | null;
 }

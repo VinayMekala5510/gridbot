@@ -31,7 +31,7 @@ export class MemoryStore implements Store {
   async createBot(config: BotConfig, status: BotStatus) {
     const rec: BotRecord & { archived: boolean } = {
       id: ++this.seq, config: { ...config }, status, statusReason: null, entryFilledQty: "0",
-      roundtrips: 0, realizedPnl: "0", squareoffPnl: "0", fees: "0", lastPrice: null, fillCursor: Date.now(),
+      roundtrips: 0, realizedPnl: "0", squareoffPnl: "0", recoveryRtps: 0, recoveryPnl: "0", recoveryLots: [], fees: "0", lastPrice: null, fillCursor: Date.now(),
       createdAt: Date.now(), stoppedAt: null, archived: false,
     };
     this.bots.push(rec);
@@ -40,7 +40,7 @@ export class MemoryStore implements Store {
   }
   async updateBot(id: number, patch: BotPatch) {
     const bot = this.bots.find(b => b.id === id);
-    if (bot) Object.assign(bot, patch);
+    if (bot) Object.assign(bot, patch.recoveryLots ? { ...patch, recoveryLots: patch.recoveryLots.map(l => ({ ...l })) } : patch);
   }
   async archiveBot(id: number) {
     const bot = this.bots.find(b => b.id === id);

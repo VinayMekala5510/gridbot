@@ -1,6 +1,6 @@
 import Decimal from "decimal.js";
 import { randomBytes } from "node:crypto";
-import { STOPPED_STATUSES, basketCount, gridModelOf, hasSides, sideMaxQty, sideStepQty } from "../../shared/types";
+import { STOPPED_STATUSES, basketCount, gridModelOf, hasRecovery, hasSides, sideMaxQty, sideStepQty } from "../../shared/types";
 import type { BasketKind, BasketReason, BasketView, BotStatus, BotView, Direction, EventView, OrderRole, OrderView, Side } from "../../shared/types";
 import { SQUAREOFF_SLIPPAGE } from "../exchanges/types";
 import type { ExchangeAdapter, ExchangeFill } from "../exchanges/types";
@@ -21,6 +21,8 @@ const REASON_TEXT: Record<BasketReason, string> = {
   qty_full: "qty full",
   total_distance: "total distance reached",
 };
+
+const ROLE_TEXT: Record<OrderRole, string> = { entry: "Entry", target: "Target", squareoff: "Square-off", recovery: "Recovery" };
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -95,6 +97,10 @@ export class GridBot {
   private basket: BasketRecord | null = null;
   /** basket-grid: leftover the final square-off could not close (e.g. "long 0.3"). */
   private unclosed = "";
+  /** Fees of the Recovery-grid order being executed (kept apart from the grid's fees). */
+  private recoveryFee = ZERO;
+  /** Set on load when the server stopped in the middle of a Recovery-grid order. */
+  private recoveryInterrupted: number | null = null;
   private events: EventView[] = [];
   private summary = { buy: { count: 0, qty: ZERO, notional: ZERO }, sell: { count: 0, qty: ZERO, notional: ZERO } };
   private levels: Level[] = [];
@@ -165,6 +171,7 @@ export class GridBot {
     if (this.isBasket) {
       this.basket = (await this.store.listBaskets(this.id, 1))[0] ?? null;
       const active = !STOPPED.includes(this.rec.status);
+      if (this.basket?.recoveryAction === "sending" && active) this.recoveryInterrupted = this.basket.index;
       if (!this.basket && active) this.basket = await this.openBasket(1, new D(this.rec.config.entryPrice));
       else if (this.basket?.status === "closed" && active) {
         // Restarted right after a square-off: the next basket starts where the last one ended.
@@ -220,6 +227,11 @@ export class GridBot {
     if (this.basket?.status === "closing") {
       await this.halt("error", `The server restarted in the middle of the basket #${this.basket.index} square-off. ` +
         "Check this bot's position on the exchange and close what is left by hand");
+      return;
+    }
+    if (this.recoveryInterrupted !== null) {
+      await this.halt("error", `The server restarted in the middle of the Recovery-grid order at the basket #${this.recoveryInterrupted} close. ` +
+        "Check the recovery position on the exchange; the bot cannot tell whether that order executed");
       return;
     }
     await this.reconcilePending();
@@ -333,7 +345,8 @@ export class GridBot {
     this.recentFills = [saved, ...this.recentFills].slice(0, 50);
     const s = this.summary[order.side];
     s.count++; s.qty = s.qty.plus(fill.qty); s.notional = s.notional.plus(fill.qty.times(fill.price));
-    this.rec.fees = new D(this.rec.fees).plus(fill.fee).toFixed();
+    if (order.role === "recovery") this.recoveryFee = this.recoveryFee.plus(fill.fee);
+    else this.rec.fees = new D(this.rec.fees).plus(fill.fee).toFixed();
     if (order.role === "entry") this.rec.entryFilledQty = new D(this.rec.entryFilledQty).plus(fill.qty).toFixed();
 
     const done = filled.gte(order.qty);
@@ -346,7 +359,7 @@ export class GridBot {
       filledQty: order.filledQty, avgFillPrice: order.avgFillPrice, status: order.status, filledAt: order.filledAt,
     });
     await this.store.updateBot(this.id, { fees: this.rec.fees, entryFilledQty: this.rec.entryFilledQty });
-    this.info(`${order.role === "entry" ? "Entry" : order.role === "target" ? "Target" : "Square-off"} ${order.side} L${order.level} filled ${fill.qty.toFixed()} @ ${fill.price.toFixed()}${done ? "" : " (partial)"}`);
+    this.info(`${ROLE_TEXT[order.role]} ${order.side} L${order.level} filled ${fill.qty.toFixed()} @ ${fill.price.toFixed()}${done ? "" : " (partial)"}`);
     return done;
   }
 
@@ -777,6 +790,7 @@ export class GridBot {
       squareoffSide: null, squareoffQty: "0", squareoffPrice: null, squareoffPnl: "0",
       carryInSide: carry?.side ?? null, carryInQty: carry?.qty.toFixed() ?? "0", carryInPrice: carry?.price.toFixed() ?? null,
       trend: this.sided ? trend : null, kind: null,
+      recoveryAction: null, recoverySide: null, recoveryQty: "0", recoveryPrice: null, recoveryPnl: null,
       startedAt: Date.now(), closedAt: null,
     });
   }
@@ -930,6 +944,10 @@ export class GridBot {
       `, square-off PnL ${pnl.toSignificantDigits(8).toFixed()}, RTP PnL ${new D(b.rtpPnl).toSignificantDigits(8).toFixed()} (${b.roundtrips} roundtrips)`);
     this.placeErrors = 0;
 
+    // 5. Recovery-grid: one lot against the move (or close the last lot on a reversal). Never on the
+    //    final Total Distance stop.
+    if (openNext && dir && hasRecovery(c) && !(await this.recoveryTrade(b, dir, price))) return false;
+
     const carry = leftover.gt(0) ? { side: (net.gt(0) ? "buy" : "sell") as Side, qty: leftover, price: closePrice } : null;
     const held = carry ? `${carry.side === "buy" ? "long" : "short"} ${carry.qty.toFixed()}` : "";
     if (openNext) {
@@ -950,10 +968,11 @@ export class GridBot {
    * order record, because the trade feed can arrive minutes late.
    * Returns null when the order was never placed, "stuck" when it is still open and cannot be canceled.
    */
-  private async marketOrder(side: Side, qty: Dec, price: Dec): Promise<OrderRecord | null | "stuck"> {
+  private async marketOrder(side: Side, qty: Dec, price: Dec, role: "squareoff" | "recovery" = "squareoff"): Promise<OrderRecord | null | "stuck"> {
+    const label = ROLE_TEXT[role];
     const clientId = `0x${randomBytes(16).toString("hex")}`;
     const rec = await this.store.createOrder({
-      botId: this.id, level: 0, side, role: "squareoff", price: price.toFixed(), qty: qty.toFixed(),
+      botId: this.id, level: 0, side, role, price: price.toFixed(), qty: qty.toFixed(),
       filledQty: "0", avgFillPrice: null, status: "pending", exchangeOrderId: null, clientId,
       parentOrderId: null, refPrice: null, error: null, createdAt: Date.now(), filledAt: null,
     });
@@ -969,7 +988,7 @@ export class GridBot {
         rec.status = "rejected";
         rec.error = message(err).slice(0, 500);
         await this.store.updateOrder(rec.id, { status: "rejected", error: rec.error });
-        this.event("error", `Square-off ${side} ${qty.toFixed()} at market rejected: ${rec.error}`);
+        this.event("error", `${label} ${side} ${qty.toFixed()} at market rejected: ${rec.error}`);
         return null;
       }
       rec.exchangeOrderId = found;
@@ -980,11 +999,11 @@ export class GridBot {
     const id = rec.exchangeOrderId!;
     const done = () => (rec.status as OrderRecord["status"]) === "filled";
     const sync = async () => {
-      try { await this.syncFills(false, [rec]); } catch (err) { this.warn(`Square-off fill check failed: ${message(err)}`); }
+      try { await this.syncFills(false, [rec]); } catch (err) { this.warn(`${label} fill check failed: ${message(err)}`); }
     };
     const state = async () => {
       try { return await this.adapter.orderState(this.symbol, id); } catch (err) {
-        this.warn(`Could not read square-off order ${id}: ${message(err)}`);
+        this.warn(`Could not read ${label.toLowerCase()} order ${id}: ${message(err)}`);
         return null;
       }
     };
@@ -999,7 +1018,7 @@ export class GridBot {
     }
     // 2. Still open (e.g. the venue left part of it resting): cancel it and confirm.
     if (!st || st.open) {
-      try { await this.adapter.cancel(this.symbol, [id]); } catch (err) { this.warn(`Square-off cancel failed: ${message(err)}`); }
+      try { await this.adapter.cancel(this.symbol, [id]); } catch (err) { this.warn(`${label} cancel failed: ${message(err)}`); }
       for (let i = 0; i < 5; i++) {
         st = await state();
         if (st && !st.open) break;
@@ -1027,6 +1046,123 @@ export class GridBot {
       await this.store.updateOrder(rec.id, { status: "canceled", error: rec.error });
     }
     return rec;
+  }
+
+  // ── Recovery-grid (basket-grid) ──────────────────────────────────────
+
+  /**
+   * Recovery-grid trade at a basket close, one Recovery Quantity lot at a time:
+   * - the basket closed against the open recovery position (a down close while short, an up close
+   *   while long): buy/sell back the most recent lot → one Recovery RTP;
+   * - otherwise: open a new lot against the move (sell on an up close, buy on a down close),
+   *   unless Max Recovery Lots are already open.
+   * Market order with the same 0.2% IOC cap as square-offs; whatever does not execute is skipped.
+   * The recovery position is never closed by the bot itself. Returns false when the bot had to stop.
+   */
+  private async recoveryTrade(b: BasketRecord, dir: Direction, price: Dec): Promise<boolean> {
+    const c = this.rec.config;
+    const lots = this.rec.recoveryLots;
+    const last = lots.at(-1) ?? null;
+    const side: Side = dir === "up" ? "sell" : "buy";
+    const closing = !!last && last.side !== side;
+    let qty: Dec;
+    if (closing) {
+      qty = new D(last!.qty);
+    } else {
+      if (c.maxRecoveryLots && lots.length >= c.maxRecoveryLots) {
+        this.info(`Recovery-grid: ${lots.length} lot${lots.length === 1 ? "" : "s"} open = Max Recovery Lots (${c.maxRecoveryLots}), no new lot at basket #${b.index}`);
+        return true;
+      }
+      qty = await this.adapter.roundQty(this.symbol, new D(c.recoveryQty!));
+      if (qty.lte(0)) {
+        this.event("warn", `Recovery-grid: Recovery Quantity ${c.recoveryQty} is below the venue's minimum size, no lot opened`);
+        return true;
+      }
+    }
+
+    b.recoveryAction = "sending";
+    await this.store.updateBasket(b.id, { recoveryAction: "sending" });
+    let ref = price;
+    try { ref = await this.adapter.getPrice(this.symbol); } catch { /* keep the close price */ }
+    this.recoveryFee = ZERO;
+    const order = await this.marketOrder(side, qty, ref, "recovery");
+    if (order === "stuck") {
+      await this.store.updateBasket(b.id, { recoveryAction: null });
+      await this.halt("error", `Recovery-grid ${side.toUpperCase()} ${qty.toFixed()} at the basket #${b.index} close is still open on the exchange and could not be canceled. ` +
+        "Check the order and the recovery position on the exchange");
+      return false;
+    }
+    const filled = order ? new D(order.filledQty) : ZERO;
+    const fee = this.recoveryFee;
+    this.recoveryFee = ZERO;
+    if (filled.isZero()) {
+      b.recoveryAction = null;
+      await this.store.updateBasket(b.id, { recoveryAction: null });
+      this.event("warn", `Recovery-grid ${side.toUpperCase()} ${qty.toFixed()} at the basket #${b.index} close did not execute ` +
+        `within the ${SQUAREOFF_SLIPPAGE * 100}% price cap — skipped${closing ? "; the lot stays open and is closed at the next reversal" : ""}`);
+      return true;
+    }
+    const fillPrice = new D(order!.avgFillPrice ?? ref);
+    const partial = filled.lt(qty) ? ` (only ${filled.toFixed()} of ${qty.toFixed()} executed within the price cap)` : "";
+    let pnl: Dec | null = null;
+    if (closing) {
+      const lot = last!;
+      const lotQty = new D(lot.qty), lotPrice = new D(lot.price);
+      const share = D.min(filled.div(lotQty), 1);
+      const coins = this.inverse ? filled.div(lotPrice) : filled;
+      const gross = lot.side === "buy" ? fillPrice.minus(lotPrice).times(coins) : lotPrice.minus(fillPrice).times(coins);
+      const openFee = new D(lot.fee).times(share);
+      pnl = gross.minus(openFee).minus(fee).toDecimalPlaces(18);
+      if (filled.gte(lotQty)) lots.pop();
+      else { lot.qty = lotQty.minus(filled).toFixed(); lot.fee = new D(lot.fee).minus(openFee).toFixed(); }
+      this.rec.recoveryRtps++;
+      this.rec.recoveryPnl = new D(this.rec.recoveryPnl).plus(pnl).toDecimalPlaces(18).toFixed();
+      this.info(`Recovery RTP #${this.rec.recoveryRtps}: ${side.toUpperCase()} ${filled.toFixed()} @ ${fillPrice.toSignificantDigits(10).toFixed()} ` +
+        `closes the ${lot.side === "buy" ? "long" : "short"} lot from basket #${lot.basket} @ ${lot.price}, PnL ${pnl.toSignificantDigits(8).toFixed()}${partial}. ` +
+        `Recovery position: ${this.recoveryPositionText()}`);
+    } else {
+      lots.push({ side, qty: filled.toFixed(), price: fillPrice.toDecimalPlaces(12).toFixed(), fee: fee.toFixed(), basket: b.index, time: Date.now() });
+      this.info(`Recovery-grid: ${side.toUpperCase()} ${filled.toFixed()} @ ${fillPrice.toSignificantDigits(10).toFixed()} opens ` +
+        `${side === "buy" ? "long" : "short"} lot #${lots.length} at the basket #${b.index} close${partial}. Recovery position: ${this.recoveryPositionText()}`);
+    }
+    const patch = {
+      recoveryAction: (closing ? "close" : "open") as "open" | "close", recoverySide: side, recoveryQty: filled.toFixed(),
+      recoveryPrice: fillPrice.toDecimalPlaces(12).toFixed(), recoveryPnl: pnl ? pnl.toFixed() : null,
+    };
+    Object.assign(b, patch);
+    await this.store.updateBasket(b.id, patch);
+    await this.store.updateBot(this.id, { recoveryLots: lots, recoveryRtps: this.rec.recoveryRtps, recoveryPnl: this.rec.recoveryPnl });
+    return true;
+  }
+
+  /** Open recovery position: long (positive) or short (negative) qty and its average price. */
+  private recoveryPosition(): { qty: Dec; avg: Dec | null } {
+    let qty = ZERO, notional = ZERO, size = ZERO;
+    for (const l of this.rec.recoveryLots) {
+      qty = l.side === "buy" ? qty.plus(l.qty) : qty.minus(l.qty);
+      size = size.plus(l.qty);
+      notional = notional.plus(new D(l.qty).times(l.price));
+    }
+    return { qty, avg: size.isZero() ? null : notional.div(size) };
+  }
+
+  private recoveryPositionText(): string {
+    const { qty, avg } = this.recoveryPosition();
+    if (qty.isZero()) return "0";
+    const n = this.rec.recoveryLots.length;
+    return `${qty.gt(0) ? "long" : "short"} ${qty.abs().toFixed()} (${n} lot${n === 1 ? "" : "s"}, avg ${avg!.toSignificantDigits(10).toFixed()})`;
+  }
+
+  /** Open recovery lots valued at `price`, after their opening fees. */
+  private recoveryUnrealized(price: Dec | null): Dec {
+    if (!price) return ZERO;
+    let u = ZERO;
+    for (const l of this.rec.recoveryLots) {
+      const lp = new D(l.price);
+      const coins = this.inverse ? new D(l.qty).div(lp) : new D(l.qty);
+      u = u.plus(l.side === "buy" ? price.minus(lp).times(coins) : lp.minus(price).times(coins)).minus(l.fee);
+    }
+    return u;
   }
 
   /** True when the bot has stopped but some of its orders are still open on the exchange. */
@@ -1088,7 +1224,12 @@ export class GridBot {
         unrealized = unrealized.plus(t.side === "sell" ? price.minus(ref).times(qty) : ref.minus(price).times(qty));
       }
     }
-    const net = new D(this.rec.realizedPnl).plus(this.rec.squareoffPnl).plus(unrealized).minus(this.rec.fees);
+    const recoveryOn = this.isBasket && (hasRecovery(this.rec.config) || this.rec.recoveryRtps > 0 || this.rec.recoveryLots.length > 0);
+    const recoveryUnrealized = this.recoveryUnrealized(price);
+    // Recovery PnL is already after its own fees (kept out of this.rec.fees).
+    const net = new D(this.rec.realizedPnl).plus(this.rec.squareoffPnl).plus(unrealized).minus(this.rec.fees)
+      .plus(this.rec.recoveryPnl).plus(recoveryUnrealized);
+    const rpos = this.recoveryPosition();
     const avg = (s: { qty: Dec; notional: Dec }) => (s.qty.isZero() ? null : s.notional.div(s.qty).toSignificantDigits(12).toFixed());
     return {
       id: this.id, config: { ...this.rec.config }, accountName: this.accountName,
@@ -1096,6 +1237,11 @@ export class GridBot {
       lastPrice: this.rec.lastPrice, lastPriceAt: this.lastPriceAt,
       entryFilledQty: this.rec.entryFilledQty, openExposure: this.openExposure().toFixed(), roundtrips: this.rec.roundtrips,
       realizedPnl: this.rec.realizedPnl, squareoffPnl: this.rec.squareoffPnl,
+      recovery: recoveryOn ? {
+        rtps: this.rec.recoveryRtps, pnl: this.rec.recoveryPnl, lots: this.rec.recoveryLots.map(l => ({ ...l })),
+        position: rpos.qty.toFixed(), avgPrice: rpos.avg ? rpos.avg.toSignificantDigits(12).toFixed() : null,
+        unrealizedPnl: recoveryUnrealized.toDecimalPlaces(12).toFixed(),
+      } : null,
       basket: this.isBasket ? {
         count: basketCount(this.rec.config), qty: this.basketQty().toSignificantDigits(12).toFixed(),
         closed: this.basket ? this.basket.index - (this.basket.status === "closed" ? 0 : 1) : 0,
@@ -1156,6 +1302,8 @@ export function basketView(b: BasketRecord): BasketView {
     reason: b.reason, roundtrips: b.roundtrips, rtpPnl: b.rtpPnl, squareoffSide: b.squareoffSide, squareoffQty: b.squareoffQty,
     squareoffPrice: b.squareoffPrice, squareoffPnl: b.squareoffPnl, carryInSide: b.carryInSide, carryInQty: b.carryInQty,
     trend: b.trend, kind: b.kind,
+    recoveryAction: b.recoveryAction === "sending" ? null : b.recoveryAction, recoverySide: b.recoverySide,
+    recoveryQty: b.recoveryQty, recoveryPrice: b.recoveryPrice, recoveryPnl: b.recoveryPnl,
     startedAt: b.startedAt, closedAt: b.closedAt,
   };
 }
