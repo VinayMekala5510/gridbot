@@ -1,6 +1,7 @@
 import Decimal from "decimal.js";
 import mysql, { type Pool, type RowDataPacket, type ResultSetHeader } from "mysql2/promise";
 import type { BotConfig, BotStatus, OrderStatus, RecoveryLot } from "../../shared/types";
+import type { InvoiceHistoryRow, InvoiceParty, InvoicePartyKind } from "../../shared/invoices";
 import type {
   AccountRecord, AlertRecord, BasketPatch, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
   OrderPatch, OrderRecord, RoundtripRecord, Store,
@@ -133,6 +134,38 @@ const SCHEMA = [
     started_at DATETIME(3) NOT NULL,
     closed_at DATETIME(3) NULL,
     UNIQUE KEY uq_baskets_bot_idx (bot_id, idx)
+  ) ENGINE=InnoDB`,
+  `CREATE TABLE IF NOT EXISTS invoice_parties (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    kind VARCHAR(10) NOT NULL,
+    name VARCHAR(200) NOT NULL,
+    address VARCHAR(500) NOT NULL DEFAULT '',
+    contact VARCHAR(200) NOT NULL DEFAULT '',
+    logo MEDIUMTEXT NULL,
+    created_at DATETIME(3) NOT NULL,
+    deleted_at DATETIME(3) NULL
+  ) ENGINE=InnoDB`,
+  `CREATE TABLE IF NOT EXISTS invoice_wallets (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    label VARCHAR(40) NOT NULL,
+    address VARCHAR(200) NOT NULL,
+    created_at DATETIME(3) NOT NULL,
+    deleted_at DATETIME(3) NULL
+  ) ENGINE=InnoDB`,
+  `CREATE TABLE IF NOT EXISTS invoices (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    mode VARCHAR(4) NOT NULL,
+    batch_id VARCHAR(40) NOT NULL,
+    number VARCHAR(80) NOT NULL,
+    invoice_date VARCHAR(10) NOT NULL,
+    issuer VARCHAR(200) NOT NULL,
+    bill_to VARCHAR(200) NOT NULL,
+    description VARCHAR(500) NOT NULL,
+    total DECIMAL(38,8) NOT NULL,
+    file_name VARCHAR(200) NOT NULL,
+    docx LONGBLOB NOT NULL,
+    created_at DATETIME(3) NOT NULL,
+    KEY idx_invoices_batch (batch_id)
   ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS app_settings (
     name VARCHAR(100) PRIMARY KEY,
@@ -481,6 +514,93 @@ export class MysqlStore implements Store {
   async deleteAlert(id: number) {
     await this.pool.execute("UPDATE price_alerts SET deleted_at = ? WHERE id = ?", [new Date(), id]);
   }
+  // ── Invoices ──
+  private partyFromRow(r: Row): InvoiceParty {
+    return {
+      id: Number(r.id), kind: r.kind as InvoicePartyKind, name: String(r.name), address: String(r.address),
+      contact: String(r.contact), logo: r.logo === null || r.logo === undefined ? null : String(r.logo), createdAt: ms(r.created_at),
+    };
+  }
+  async listInvoiceParties(kind: InvoicePartyKind) {
+    const [rows] = await this.pool.execute<Row[]>("SELECT * FROM invoice_parties WHERE kind = ? AND deleted_at IS NULL ORDER BY id", [kind]);
+    return rows.map(r => this.partyFromRow(r));
+  }
+  async getInvoiceParty(id: number) {
+    const [rows] = await this.pool.execute<Row[]>("SELECT * FROM invoice_parties WHERE id = ? AND deleted_at IS NULL", [id]);
+    return rows[0] ? this.partyFromRow(rows[0]) : null;
+  }
+  async saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null }) {
+    let id = p.id;
+    if (id) {
+      if (p.logo === undefined) {
+        await this.pool.execute("UPDATE invoice_parties SET name = ?, address = ?, contact = ? WHERE id = ? AND deleted_at IS NULL",
+          [p.name, p.address, p.contact, id]);
+      } else {
+        await this.pool.execute("UPDATE invoice_parties SET name = ?, address = ?, contact = ?, logo = ? WHERE id = ? AND deleted_at IS NULL",
+          [p.name, p.address, p.contact, p.logo, id]);
+      }
+    } else {
+      const [res] = await this.pool.execute<ResultSetHeader>(
+        "INSERT INTO invoice_parties (kind, name, address, contact, logo, created_at) VALUES (?,?,?,?,?,?)",
+        [p.kind, p.name, p.address, p.contact, p.logo ?? null, new Date()]);
+      id = res.insertId;
+    }
+    const saved = await this.getInvoiceParty(id);
+    if (!saved) throw new Error("Profile not found");
+    return saved;
+  }
+  async deleteInvoiceParty(id: number) {
+    await this.pool.execute("UPDATE invoice_parties SET deleted_at = ? WHERE id = ?", [new Date(), id]);
+  }
+  async listInvoiceWallets() {
+    const [rows] = await this.pool.query<Row[]>("SELECT * FROM invoice_wallets WHERE deleted_at IS NULL ORDER BY id");
+    return rows.map(r => ({ id: Number(r.id), label: String(r.label), address: String(r.address), createdAt: ms(r.created_at) }));
+  }
+  async saveInvoiceWallet(w: { id?: number; label: string; address: string }) {
+    let id = w.id;
+    if (id) await this.pool.execute("UPDATE invoice_wallets SET label = ?, address = ? WHERE id = ? AND deleted_at IS NULL", [w.label, w.address, id]);
+    else {
+      const [res] = await this.pool.execute<ResultSetHeader>(
+        "INSERT INTO invoice_wallets (label, address, created_at) VALUES (?,?,?)", [w.label, w.address, new Date()]);
+      id = res.insertId;
+    }
+    const found = (await this.listInvoiceWallets()).find(x => x.id === id);
+    if (!found) throw new Error("Wallet not found");
+    return found;
+  }
+  async deleteInvoiceWallet(id: number) {
+    await this.pool.execute("UPDATE invoice_wallets SET deleted_at = ? WHERE id = ?", [new Date(), id]);
+  }
+  private invoiceFromRow(r: Row): InvoiceHistoryRow {
+    return {
+      id: Number(r.id), mode: r.mode as InvoiceHistoryRow["mode"], batchId: String(r.batch_id), number: String(r.number),
+      date: String(r.invoice_date), issuer: String(r.issuer), billTo: String(r.bill_to), description: String(r.description),
+      total: dec(r.total), fileName: String(r.file_name), createdAt: ms(r.created_at),
+    };
+  }
+  async insertInvoice(i: Omit<InvoiceHistoryRow, "id" | "createdAt"> & { docx: Buffer }) {
+    const now = Date.now();
+    const [res] = await this.pool.execute<ResultSetHeader>(
+      "INSERT INTO invoices (mode, batch_id, number, invoice_date, issuer, bill_to, description, total, file_name, docx, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+      [i.mode, i.batchId, i.number, i.date, i.issuer, i.billTo, i.description, i.total, i.fileName, i.docx, new Date(now)]);
+    const { docx: _x, ...row } = i;
+    return { ...row, id: res.insertId, createdAt: now };
+  }
+  async listInvoices(limit: number) {
+    const [rows] = await this.pool.query<Row[]>(
+      "SELECT id, mode, batch_id, number, invoice_date, issuer, bill_to, description, total, file_name, created_at FROM invoices ORDER BY id DESC LIMIT ?",
+      [limit]);
+    return rows.map(r => this.invoiceFromRow(r));
+  }
+  async getInvoiceFile(id: number) {
+    const [rows] = await this.pool.execute<Row[]>("SELECT file_name, docx FROM invoices WHERE id = ?", [id]);
+    return rows[0] ? { fileName: String(rows[0].file_name), docx: rows[0].docx as Buffer } : null;
+  }
+  async listInvoiceFiles(batchId: string) {
+    const [rows] = await this.pool.execute<Row[]>("SELECT file_name, docx FROM invoices WHERE batch_id = ? ORDER BY id", [batchId]);
+    return rows.map(r => ({ fileName: String(r.file_name), docx: r.docx as Buffer }));
+  }
+
   async getSetting(name: string) {
     const [rows] = await this.pool.execute<Row[]>("SELECT value FROM app_settings WHERE name = ?", [name]);
     return rows[0] ? String(rows[0].value) : null;

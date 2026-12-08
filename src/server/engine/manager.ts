@@ -13,6 +13,7 @@ import type { AccountRecord, BotRecord, Store } from "../store/types";
 import { GridBot, MAX_OPEN_PER_SIDE, basketView, message } from "./grid";
 import { AlertMonitor } from "../alerts";
 import { TelegramNotifier, alertMessage, botStoppedMessage } from "../telegram";
+import { InvoiceService } from "../invoices/service";
 
 export class UserError extends Error {}
 
@@ -43,8 +44,11 @@ export class BotManager {
   readonly alerts: AlertMonitor;
   /** Telegram notifications for price alerts. */
   readonly telegram: TelegramNotifier;
+  /** Invoices page (FROM invoices and TO daily records). */
+  readonly invoices: InvoiceService;
 
   constructor(private readonly store: Store, private readonly opts: ManagerOptions = {}) {
+    this.invoices = new InvoiceService(store);
     this.alerts = new AlertMonitor(store);
     this.telegram = new TelegramNotifier(store);
     this.alerts.onTrigger = async (a, side, price) => {
@@ -60,6 +64,7 @@ export class BotManager {
     await this.store.init();
     await this.telegram.init();
     await this.alerts.init();
+    await this.invoices.init();
     const accounts = new Map((await this.store.listAccounts()).map(a => [a.id, a]));
     for (const rec of await this.store.listBots()) {
       try {

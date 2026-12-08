@@ -1,5 +1,6 @@
 import Decimal from "decimal.js";
 import type { BotConfig, BotStatus, OrderStatus } from "../../shared/types";
+import type { InvoiceHistoryRow, InvoiceParty, InvoicePartyKind, InvoiceWallet } from "../../shared/invoices";
 import type {
   AccountRecord, AlertRecord, BasketPatch, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
   OrderPatch, OrderRecord, RoundtripRecord, Store,
@@ -18,6 +19,59 @@ export class MemoryStore implements Store {
 
   async init() {}
   async close() {}
+
+  invoiceParties: (InvoiceParty & { deleted?: boolean })[] = [];
+  invoiceWallets: (InvoiceWallet & { deleted?: boolean })[] = [];
+  invoices: (InvoiceHistoryRow & { docx: Buffer })[] = [];
+  async listInvoiceParties(kind: InvoicePartyKind) {
+    return this.invoiceParties.filter(p => p.kind === kind && !p.deleted).map(({ deleted: _d, ...p }) => ({ ...p }));
+  }
+  async getInvoiceParty(id: number) {
+    const p = this.invoiceParties.find(x => x.id === id && !x.deleted);
+    if (!p) return null;
+    const { deleted: _d, ...rest } = p;
+    return { ...rest };
+  }
+  async saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null }) {
+    const old = p.id ? this.invoiceParties.find(x => x.id === p.id && !x.deleted) : undefined;
+    if (p.id && !old) throw new Error("Profile not found");
+    let id: number;
+    if (old) {
+      Object.assign(old, { name: p.name, address: p.address, contact: p.contact, logo: p.logo === undefined ? old.logo : p.logo });
+      id = old.id;
+    } else {
+      id = ++this.seq;
+      this.invoiceParties.push({ id, kind: p.kind, name: p.name, address: p.address, contact: p.contact, logo: p.logo ?? null, createdAt: Date.now() });
+    }
+    return (await this.getInvoiceParty(id))!;
+  }
+  async deleteInvoiceParty(id: number) { const p = this.invoiceParties.find(x => x.id === id); if (p) p.deleted = true; }
+  async listInvoiceWallets() { return this.invoiceWallets.filter(w => !w.deleted).map(({ deleted: _d, ...w }) => ({ ...w })); }
+  async saveInvoiceWallet(w: { id?: number; label: string; address: string }) {
+    const old = w.id ? this.invoiceWallets.find(x => x.id === w.id && !x.deleted) : undefined;
+    if (w.id && !old) throw new Error("Wallet not found");
+    let id: number;
+    if (old) { Object.assign(old, { label: w.label, address: w.address }); id = old.id; }
+    else { id = ++this.seq; this.invoiceWallets.push({ id, label: w.label, address: w.address, createdAt: Date.now() }); }
+    return (await this.listInvoiceWallets()).find(x => x.id === id)!;
+  }
+  async deleteInvoiceWallet(id: number) { const w = this.invoiceWallets.find(x => x.id === id); if (w) w.deleted = true; }
+  async insertInvoice(i: Omit<InvoiceHistoryRow, "id" | "createdAt"> & { docx: Buffer }) {
+    const rec = { ...i, id: ++this.seq, createdAt: Date.now() };
+    this.invoices.push(rec);
+    const { docx: _x, ...row } = rec;
+    return row;
+  }
+  async listInvoices(limit: number) {
+    return [...this.invoices].reverse().slice(0, limit).map(({ docx: _x, ...row }) => row);
+  }
+  async getInvoiceFile(id: number) {
+    const i = this.invoices.find(x => x.id === id);
+    return i ? { fileName: i.fileName, docx: i.docx } : null;
+  }
+  async listInvoiceFiles(batchId: string) {
+    return this.invoices.filter(x => x.batchId === batchId).map(i => ({ fileName: i.fileName, docx: i.docx }));
+  }
 
   async createAccount(a: Omit<AccountRecord, "id" | "createdAt">) {
     const rec = { ...a, id: ++this.seq, createdAt: Date.now() };

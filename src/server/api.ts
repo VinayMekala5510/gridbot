@@ -7,6 +7,7 @@ import { listSymbols } from "./exchanges/symbols";
 import { AlertError } from "./alerts";
 import { TelegramError } from "./telegram";
 import { BotManager, UserError } from "./engine/manager";
+import { InvoiceError } from "./invoices/service";
 import { message } from "./engine/grid";
 
 const MAX_BODY = 32 * 1024;
@@ -65,12 +66,60 @@ function send(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
+/** Sends a file download (attachment). */
+function sendFile(res: ServerResponse, fileName: string, contentType: string, data: Buffer) {
+  res.writeHead(200, {
+    "content-type": contentType, "cache-control": "no-store", "content-length": String(data.length),
+    "content-disposition": `attachment; filename="${fileName.replace(/[^A-Za-z0-9._-]/gu, "_")}"`,
+  });
+  res.end(data);
+}
+
+const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+// Invoices: logos and spreadsheets come as base64 inside JSON, so these routes accept larger bodies.
+const INVOICE_BODY = 12 * 1024 * 1024;
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u, "must be a date");
+const money = z.union([z.string(), z.number()]).transform(v => String(v).trim()).pipe(z.string().max(40));
+const partySchema = z.object({
+  id: z.number().int().positive().optional(),
+  kind: z.enum(["sender", "client", "company"]),
+  name: z.string().max(200),
+  address: z.string().max(500).default(""),
+  contact: z.string().max(200).default(""),
+  logo: z.string().max(2_000_000).nullable().optional(),
+});
+const walletSchema = z.object({ id: z.number().int().positive().optional(), label: z.string().max(40), address: z.string().max(200) });
+const fromSchema = z.object({
+  mode: z.literal("from"),
+  senderId: z.number().int().positive(),
+  clientId: z.number().int().positive(),
+  rows: z.array(z.object({
+    number: z.string().max(80), date: isoDate, description: z.string().max(500), amount: money,
+    walletId: z.number().int().positive().nullable(),
+  })).max(500),
+});
+const toSchema = z.object({
+  mode: z.literal("to"),
+  companyId: z.number().int().positive(),
+  title: z.string().max(60).default("Daily Sales Record"),
+  receivedFrom: z.string().max(200).default(""),
+  currency: z.string().max(10).default(""),
+  days: z.array(z.object({
+    number: z.string().max(80), date: isoDate, description: z.string().max(500).default(""),
+    payments: z.array(z.object({ wallet: z.string().max(200).default(""), amount: money })).max(5000),
+  })).max(500),
+});
+const uploadSchema = z.object({
+  fileName: z.string().max(200), data: z.string().max(11 * 1024 * 1024),
+  firstNumber: z.string().max(80).default(""), description: z.string().max(500).default(""),
+});
+
+async function readJson(req: IncomingMessage, max = MAX_BODY): Promise<unknown> {
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > MAX_BODY) throw new UserError("Request body too large");
+    if (size > max) throw new UserError("Request body too large");
     chunks.push(chunk as Buffer);
   }
   if (!size) return {};
@@ -227,6 +276,51 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
 
     if (method === "POST" && path === "/api/kill-all") {
       return send(res, 200, await manager.killAll()), true;
+    }
+
+    if (path === "/api/invoices" || path.startsWith("/api/invoices/")) {
+      const inv = manager.invoices;
+      try {
+        if (method === "GET" && path === "/api/invoices") return send(res, 200, { invoices: await inv.history() }), true;
+        if (method === "GET" && path === "/api/invoices/setup") return send(res, 200, await inv.setup()), true;
+        if (method === "GET" && path === "/api/invoices/sample.xlsx") {
+          return sendFile(res, "payments-sample.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", await inv.sample()), true;
+        }
+        if (method === "POST" && path === "/api/invoices/parties") {
+          return send(res, 200, await inv.saveParty(parse(partySchema, await readJson(req, INVOICE_BODY)))), true;
+        }
+        if (method === "DELETE" && (m = path.match(/^\/api\/invoices\/parties\/(\d+)$/u))) {
+          await inv.deleteParty(Number(m[1]));
+          return send(res, 200, { ok: true }), true;
+        }
+        if (method === "POST" && path === "/api/invoices/wallets") {
+          return send(res, 200, await inv.saveWallet(parse(walletSchema, await readJson(req)))), true;
+        }
+        if (method === "DELETE" && (m = path.match(/^\/api\/invoices\/wallets\/(\d+)$/u))) {
+          await inv.deleteWallet(Number(m[1]));
+          return send(res, 200, { ok: true }), true;
+        }
+        if (method === "POST" && path === "/api/invoices/parse") {
+          const body = parse(uploadSchema, await readJson(req, INVOICE_BODY));
+          return send(res, 200, await inv.parseUpload(body.fileName, body.data, body.firstNumber, body.description)), true;
+        }
+        if (method === "POST" && path === "/api/invoices/generate") {
+          const raw = await readJson(req, INVOICE_BODY) as { mode?: string };
+          const result = raw?.mode === "to" ? await inv.generateTo(parse(toSchema, raw)) : await inv.generateFrom(parse(fromSchema, raw));
+          return send(res, 201, result), true;
+        }
+        if (method === "GET" && (m = path.match(/^\/api\/invoices\/(\d+)\/file$/u))) {
+          const f = await inv.file(Number(m[1]));
+          return sendFile(res, f.fileName, DOCX, f.docx), true;
+        }
+        if (method === "GET" && (m = path.match(/^\/api\/invoices\/batch\/([0-9a-f-]{6,40})\/zip$/u))) {
+          const z = await inv.zip(m[1]);
+          return sendFile(res, z.fileName, "application/zip", z.data), true;
+        }
+      } catch (err) {
+        if (err instanceof InvoiceError) throw new UserError(err.message);
+        throw err;
+      }
     }
 
     return send(res, 404, { error: "Not found" }), true;
