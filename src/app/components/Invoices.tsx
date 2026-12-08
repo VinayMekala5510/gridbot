@@ -161,9 +161,11 @@ function BulkImport({ kind, reload, notify, onDone }: { kind: InvoicePartyKind; 
   );
 }
 
-function PartyPicker({ kind, parties, value, onChange, reload, notify }: {
+function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal = false }: {
   kind: InvoicePartyKind; parties: InvoiceParty[]; value: number | null;
   onChange: (id: number) => void; reload: () => Promise<void>; notify: Notify;
+  /** Dropdown + Edit only (no Add, no bulk import). */
+  minimal?: boolean;
 }) {
   const [edit, setEdit] = useState<Partial<InvoiceParty> | null>(null);
   const [bulk, setBulk] = useState(false);
@@ -223,12 +225,14 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify }: {
             {parties.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
           <button type="button" className="btn secondary" disabled={!current} onClick={() => current && setEdit({ ...current })}>Edit</button>
-          <button type="button" className="btn secondary" onClick={() => { setBulk(false); setEdit({ name: "", address: "", contact: "", logo: null }); }}>Add</button>
+          {!minimal && <button type="button" className="btn secondary" onClick={() => { setBulk(false); setEdit({ name: "", address: "", contact: "", logo: null }); }}>Add</button>}
         </div>
       </Field>
-      <button type="button" className="link-btn fit" aria-expanded={bulk} onClick={() => { setEdit(null); setBulk(!bulk); }}>
-        {bulk ? "Close bulk import" : `⇪ Bulk import ${text.plural} (Excel / CSV / paste)`}
-      </button>
+      {!minimal && (
+        <button type="button" className="link-btn fit" aria-expanded={bulk} onClick={() => { setEdit(null); setBulk(!bulk); }}>
+          {bulk ? "Close bulk import" : `⇪ Bulk import ${text.plural} (Excel / CSV / paste)`}
+        </button>
+      )}
       {bulk && <BulkImport kind={kind} reload={reload} notify={notify} onDone={() => setBulk(false)} />}
       {current && !edit && !bulk && (
         <div className="party-preview">
@@ -511,8 +515,22 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
 
 /* ───────────────────────── VENDOR mode (payment vouchers) ───────────────────────── */
 
-function renumber(days: Day[], first: string): Day[] {
-  return first.trim() ? days.map((d, i) => ({ ...d, number: incrementNumber(first.trim(), i) })) : days;
+const VOUCHER = { title: "Payment Voucher", currency: "USDT", firstNumber: "PV-0001", description: "Advertising Services" };
+
+/** Uploads an Excel/CSV file chosen in a hidden file input and returns its name + base64 body. */
+async function fileBody(file: File): Promise<{ fileName: string; data: string }> {
+  if (file.size > 8 * 1024 * 1024) throw new Error("The file must be 8 MB or smaller.");
+  return { fileName: file.name, data: (await readFile(file)).replace(/^data:[^,]*,/u, "") };
+}
+
+function FilePick({ label, busy, onFile }: { label: string; busy: boolean; onFile: (f: File) => void }) {
+  return (
+    <label className={`btn primary file-btn${busy ? " disabled" : ""}`}>
+      {busy ? "Reading…" : label}
+      <input type="file" accept=".xlsx,.csv,.tsv,.txt" hidden disabled={busy}
+        onChange={e => { const f = e.target.files?.[0]; e.target.value = ""; if (f) onFile(f); }} />
+    </label>
+  );
 }
 
 function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => Promise<void>; notify: Notify }) {
@@ -520,17 +538,12 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   const vendors = setup.parties.vendor;
   const [companyId, setCompanyId] = useState<number | null>(senders[0]?.id ?? null);
   const [vendorId, setVendorId] = useState<number | null>(vendors[0]?.id ?? null);
-  const [title, setTitle] = useState("Payment Voucher");
-  const [currency, setCurrency] = useState("USDT");
-  const [firstNumber, setFirstNumber] = useState("PV-0001");
-  const [description, setDescription] = useState("Advertising Services");
+  const [showVendors, setShowVendors] = useState(false);
   const [days, setDays] = useState<Day[]>([]);
-  const [fileName, setFileName] = useState("");
-  const [warnings, setWarnings] = useState<string[]>([]);
-  const [open, setOpen] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState("");
+  const [busy, setBusy] = useState<"" | "vendors" | "payments" | "generate">("");
 
-  // A removed profile falls back to the first one left; vouchers pointing at a removed vendor use the default.
+  // A removed profile falls back to the first one left; preview rows pointing at a removed vendor use "Paid to".
   useEffect(() => {
     if (!senders.some(p => p.id === companyId)) setCompanyId(senders[0]?.id ?? null);
     if (!vendors.some(p => p.id === vendorId)) setVendorId(vendors[0]?.id ?? null);
@@ -539,178 +552,155 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
       ? ds.map(d => (d.vendorId != null && !ids.has(d.vendorId) ? { ...d, vendorId: null } : d)) : ds);
   }, [senders, vendors, companyId, vendorId]);
 
-  async function upload(file: File | undefined) {
-    if (!file) return;
-    if (file.size > 8 * 1024 * 1024) return notify("error", "The file must be 8 MB or smaller.");
-    setBusy(true);
+  async function run<T>(what: typeof busy, job: () => Promise<T>): Promise<T | undefined> {
+    setBusy(what);
     try {
-      const data = (await readFile(file)).replace(/^data:[^,]*,/u, "");
-      const r = await api<{ days: (Day & { total: string; wallets: string[] })[]; rows: number; warnings: string[] }>(
-        "/api/invoices/parse", "POST", { fileName: file.name, data, firstNumber, description });
-      setDays(r.days.map(d => ({ number: d.number, date: d.date, description: d.description, vendorId: d.vendorId, payments: d.payments })));
-      setWarnings(r.warnings);
-      setFileName(file.name);
-      setOpen(null);
-      await reload(); // vendors added from the sheet
-      notify("ok", `${r.rows} payments read into ${r.days.length} voucher${r.days.length === 1 ? "" : "s"}.`);
+      return await job();
     } catch (err) {
       notify("error", (err as Error).message);
+      return undefined;
     } finally {
-      setBusy(false);
+      setBusy("");
     }
   }
+
+  const uploadVendors = (file: File) => run("vendors", async () => {
+    const r = await api<{ added: number; updated: number; unchanged: number; warnings: string[] }>(
+      "/api/invoices/parties/import", "POST", { kind: "vendor", ...(await fileBody(file)) });
+    await reload();
+    notify("ok", `Vendors: ${r.added} added, ${r.updated} updated${r.unchanged ? `, ${r.unchanged} unchanged` : ""}${r.warnings.length ? ` (${r.warnings.length} rows skipped)` : ""}.`);
+  });
+
+  const clearVendors = () => {
+    if (!vendors.length || !window.confirm(`Delete all ${vendors.length} saved vendors? Vouchers you already generated are kept.`)) return;
+    void run("vendors", async () => {
+      await api("/api/invoices/vendors", "DELETE");
+      await reload();
+      notify("ok", "Vendor list cleared.");
+    });
+  };
+
+  const removeVendor = (v: InvoiceParty) => {
+    if (!window.confirm(`Delete vendor "${v.name}"?`)) return;
+    void run("vendors", async () => {
+      await api(`/api/invoices/parties/${v.id}`, "DELETE");
+      await reload();
+    });
+  };
+
+  const uploadPayments = (file: File) => run("payments", async () => {
+    const r = await api<{ days: Day[]; rows: number; warnings: string[] }>("/api/invoices/parse", "POST",
+      { ...(await fileBody(file)), firstNumber: VOUCHER.firstNumber, description: VOUCHER.description });
+    setDays(r.days.map(d => ({ number: d.number, date: d.date, description: d.description, vendorId: null, payments: d.payments })));
+    const skipped = r.warnings.filter(w => w.startsWith("Row ")).length;
+    setLoaded(`${file.name}: ${r.rows} payment${r.rows === 1 ? "" : "s"} → ${r.days.length} voucher${r.days.length === 1 ? "" : "s"}${skipped ? ` · ${skipped} row${skipped === 1 ? "" : "s"} skipped` : ""}`);
+  });
 
   const setDay = (i: number, patch: Partial<Day>) => setDays(ds => ds.map((d, j) => (j === i ? { ...d, ...patch } : d)));
-  const setPayment = (i: number, k: number, patch: Partial<DayPayment>) =>
-    setDay(i, { payments: days[i].payments.map((p, j) => (j === k ? { ...p, ...patch } : p)) });
 
-  async function generate() {
-    if (!companyId) return notify("error", "Pick Our Company first.");
-    if (!days.length) return notify("error", "Upload an Excel or CSV file first.");
-    if (!vendorId && days.some(d => !d.vendorId)) return notify("error", "Some vouchers have no vendor — choose a default vendor or a vendor on each row.");
-    setBusy(true);
-    try {
-      const r = await api<Generated>("/api/invoices/generate", "POST", { mode: "to", companyId, vendorId, title, currency, days });
-      downloadResult(r);
-      await reload();
-      notify("ok", r.invoices.length === 1 ? `Voucher ${r.invoices[0].number} created.` : `${r.invoices.length} vouchers created (zip).`);
-    } catch (err) {
-      notify("error", (err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const generate = () => run("generate", async () => {
+    if (!companyId) throw new Error("Choose Our Company first.");
+    if (!vendorId && days.some(d => !d.vendorId)) throw new Error("Choose who the payments were paid to (upload the vendor list first).");
+    const r = await api<Generated>("/api/invoices/generate", "POST",
+      { mode: "to", companyId, vendorId, title: VOUCHER.title, currency: VOUCHER.currency, days });
+    downloadResult(r);
+    await reload();
+    notify("ok", r.invoices.length === 1 ? `Voucher ${r.invoices[0].number} created.` : `${r.invoices.length} vouchers created (zip).`);
+  });
 
   const grand = sum(days.flatMap(d => d.payments.map(p => p.amount)));
-  const defaultVendor = vendors.find(v => v.id === vendorId) ?? null;
+  const paidTo = vendors.find(v => v.id === vendorId) ?? null;
 
   return (
-    <div className="form-grid">
-      <Card title="From / Paid To" icon="⌂">
-        <PartyPicker kind="sender" parties={senders} value={companyId} onChange={setCompanyId} reload={reload} notify={notify} />
-        <PartyPicker kind="vendor" parties={vendors} value={vendorId} onChange={setVendorId} reload={reload} notify={notify} />
+    <div className="vendor-flow">
+      <Card title="Our Company" icon="①">
+        <PartyPicker kind="sender" parties={senders} value={companyId} onChange={setCompanyId} reload={reload} notify={notify} minimal />
       </Card>
-      <Card title="Voucher settings" icon="⚙">
-        <div className="row2">
-          <Field label="Document title"><input value={title} onChange={e => setTitle(e.target.value)} maxLength={60} /></Field>
-          <Field label="Currency"><input value={currency} onChange={e => setCurrency(e.target.value)} maxLength={10} /></Field>
-        </div>
-        <div className="row2">
-          <Field label="Starting Voucher Number" info="Any format. Each following voucher gets the next number: PV-0001, PV-0002, …">
-            <input value={firstNumber} onChange={e => { setFirstNumber(e.target.value); setDays(ds => renumber(ds, e.target.value)); }} maxLength={80} />
-          </Field>
-          <Field label="Default description" info="Used for vouchers whose rows have no Description in the sheet.">
-            <input value={description} maxLength={500}
-              onChange={e => {
-                const v = e.target.value, old = description;
-                setDescription(v);
-                setDays(ds => ds.map(d => (d.description === old || !d.description ? { ...d, description: v } : d)));
-              }} />
-          </Field>
-        </div>
-      </Card>
-      <Card title="Upload payments" icon="⇪">
-        <p className="muted small">
-          Excel (.xlsx) or CSV. Only these header columns are read — every other column is ignored:{" "}
-          <b>Date</b>, <b>Amount</b>, <b>Wallet Address</b> (or <b>Payment Wallet</b>). Dates as DD-MM-YYYY or YYYY-MM-DD.
-          Payments on the same date are added together into one voucher, Paid To the vendor selected above
-          ({defaultVendor?.name ?? "choose one"}), so upload one file per vendor.
-        </p>
+
+      <Card title="Vendors (Paid To)" icon="②">
         <div className="inline wrap">
-          <label className="btn secondary file-btn">
-            {busy ? "Reading…" : "Upload Excel / CSV"}
-            <input type="file" accept=".xlsx,.csv,.tsv,.txt" hidden disabled={busy}
-              onChange={e => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
-          </label>
-          <button type="button" className="btn ghost" onClick={() => download("/api/invoices/sample.xlsx")}>Download Sample Excel</button>
+          <FilePick label="Upload Excel" busy={busy === "vendors"} onFile={f => void uploadVendors(f)} />
+          <button type="button" className="link-btn" onClick={() => download("/api/invoices/sample-parties.xlsx")}>Download sample</button>
         </div>
-        {fileName && <span className="muted small">Loaded: {fileName}</span>}
-        {warnings.length > 0 && (
-          <ul className="invoice-warnings">
-            {warnings.slice(0, 8).map(w => <li key={w}>{w}</li>)}
-            {warnings.length > 8 && <li>…and {warnings.length - 8} more.</li>}
+        <span className="muted small">Columns read: <b>Company Name</b>, <b>Address</b>.</span>
+        <div className="inline wrap vendor-count">
+          <span><b>{vendors.length}</b> vendor{vendors.length === 1 ? "" : "s"} saved</span>
+          {vendors.length > 0 && (
+            <button type="button" className="link-btn" aria-expanded={showVendors} onClick={() => setShowVendors(!showVendors)}>
+              {showVendors ? "Hide list" : "View list"}
+            </button>
+          )}
+          {vendors.length > 0 && (
+            <button type="button" className="btn danger small push-right" disabled={busy !== ""} onClick={clearVendors}>Clear all vendors</button>
+          )}
+        </div>
+        {showVendors && vendors.length > 0 && (
+          <ul className="vendor-list">
+            {vendors.map(v => (
+              <li key={v.id}>
+                <div><strong>{v.name}</strong>{v.address && <span className="muted"> — {v.address}</span>}</div>
+                <button type="button" className="btn ghost small" aria-label={`Delete ${v.name}`} disabled={busy !== ""} onClick={() => removeVendor(v)}>✕</button>
+              </li>
+            ))}
           </ul>
         )}
+        {vendors.length > 0 && (
+          <Field label="Paid to">
+            <select value={vendorId ?? ""} onChange={e => setVendorId(Number(e.target.value))}>
+              {vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
+            </select>
+          </Field>
+        )}
       </Card>
-      <Card title={`Preview (${days.length} voucher${days.length === 1 ? "" : "s"})`} icon="▤" className="wide">
-        {days.length === 0 ? <p className="muted">Upload a file to see one voucher per date here.</p> : (
+
+      <Card title="Upload Payments File" icon="③">
+        <div className="inline wrap">
+          <FilePick label="Upload Payments File" busy={busy === "payments"} onFile={f => void uploadPayments(f)} />
+          <button type="button" className="link-btn" onClick={() => download("/api/invoices/sample.xlsx")}>Download sample</button>
+        </div>
+        <span className="muted small">Columns read: <b>Date</b>, <b>Amount</b>, <b>Wallet Address</b>. Payments on the same date become one voucher.</span>
+        {loaded && <span className="loaded-line">✓ {loaded}</span>}
+      </Card>
+
+      {days.length > 0 && (
+        <Card title={`Preview — ${days.length} voucher${days.length === 1 ? "" : "s"}`} icon="④" className="vendor-preview">
           <div className="invoice-table">
             <table>
-              <thead>
-                <tr><th>Voucher Number</th><th>Date</th><th>Paid To</th><th>Description</th><th>Payments</th><th>Wallets</th><th>Total</th><th /></tr>
-              </thead>
+              <thead><tr><th>No.</th><th>Date</th><th>Paid To</th><th>Description</th><th className="right">Amount ({VOUCHER.currency})</th><th /></tr></thead>
               <tbody>
-                {days.map((d, i) => {
-                  const wallets = [...new Set(d.payments.map(p => p.wallet.trim()).filter(Boolean))];
-                  return (
-                    <DayRows key={i} day={d} index={i} wallets={wallets} currency={currency} open={open === i}
-                      vendors={vendors} defaultVendor={defaultVendor}
-                      toggle={() => setOpen(open === i ? null : i)}
-                      setDay={patch => setDay(i, patch)} setPayment={(k, patch) => setPayment(i, k, patch)}
-                      remove={() => { setDays(ds => ds.filter((_, j) => j !== i)); setOpen(null); }} />
-                  );
-                })}
+                {days.map((d, i) => (
+                  <tr key={i}>
+                    <td><input value={d.number} maxLength={80}
+                      onChange={e => (i === 0 ? setDays(ds => renumber(ds, e.target.value)) : setDay(i, { number: e.target.value }))} /></td>
+                    <td><input type="date" value={d.date} onChange={e => setDay(i, { date: e.target.value })} /></td>
+                    <td>
+                      <select value={d.vendorId && d.vendorId !== vendorId ? d.vendorId : ""} onChange={e => setDay(i, { vendorId: e.target.value ? Number(e.target.value) : null })}>
+                        <option value="">{paidTo ? paidTo.name : "— choose vendor —"}</option>
+                        {vendors.filter(v => v.id !== vendorId).map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
+                      </select>
+                    </td>
+                    <td><input className="wide-input" value={d.description} maxLength={500} onChange={e => setDay(i, { description: e.target.value })} /></td>
+                    <td className="mono right">{money(sum(d.payments.map(p => p.amount)))}</td>
+                    <td><button type="button" className="btn ghost small" aria-label={`Remove voucher ${i + 1}`} onClick={() => setDays(ds => ds.filter((_, j) => j !== i))}>✕</button></td>
+                  </tr>
+                ))}
               </tbody>
-              <tfoot>
-                <tr><td colSpan={6} className="right">GRAND TOTAL</td><td className="mono">{currency} {money(grand)}</td><td /></tr>
-              </tfoot>
+              <tfoot><tr><td colSpan={4} className="right">TOTAL</td><td className="mono right">{money(grand)}</td><td /></tr></tfoot>
             </table>
           </div>
-        )}
-        <div className="inline">
-          <button type="button" className="btn primary push-right" disabled={busy || days.length === 0} onClick={() => void generate()}>
-            {busy ? "Working…" : days.length <= 1 ? "Generate voucher (.docx)" : `Generate ${days.length} vouchers (.zip)`}
-          </button>
-        </div>
-      </Card>
+          <div className="inline">
+            <button type="button" className="btn primary big push-right" disabled={busy !== ""} onClick={() => void generate()}>
+              {busy === "generate" ? "Generating…" : days.length === 1 ? "Generate (.docx)" : `Generate ${days.length} vouchers (.zip)`}
+            </button>
+          </div>
+        </Card>
+      )}
     </div>
   );
 }
 
-function DayRows({ day, index, wallets, currency, open, vendors, defaultVendor, toggle, setDay, setPayment, remove }: {
-  day: Day; index: number; wallets: string[]; currency: string; open: boolean;
-  vendors: InvoiceParty[]; defaultVendor: InvoiceParty | null; toggle: () => void;
-  setDay: (patch: Partial<Day>) => void; setPayment: (k: number, patch: Partial<DayPayment>) => void; remove: () => void;
-}) {
-  const total = sum(day.payments.map(p => p.amount));
-  return (
-    <>
-      <tr>
-        <td><input value={day.number} onChange={e => setDay({ number: e.target.value })} maxLength={80} /></td>
-        <td><input type="date" value={day.date} onChange={e => setDay({ date: e.target.value })} /></td>
-        <td>
-          <select value={day.vendorId && day.vendorId !== defaultVendor?.id ? day.vendorId : ""}
-            onChange={e => setDay({ vendorId: e.target.value ? Number(e.target.value) : null })}>
-            <option value="">{defaultVendor ? `${defaultVendor.name} (default)` : "— choose vendor —"}</option>
-            {vendors.filter(v => v.id !== defaultVendor?.id).map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
-          </select>
-        </td>
-        <td><input className="wide-input" value={day.description} onChange={e => setDay({ description: e.target.value })} maxLength={500} /></td>
-        <td><button type="button" className="link-btn" onClick={toggle} aria-expanded={open}>{day.payments.length} {open ? "▴" : "▾"}</button></td>
-        <td className="wallet-cell" title={wallets.join("\n")}>{wallets.length === 0 ? "—" : wallets.length === 1 ? wallets[0] : `${wallets.length} wallets`}</td>
-        <td className="mono">{currency} {money(total)}</td>
-        <td><button type="button" className="btn ghost small" aria-label={`Remove voucher ${index + 1}`} onClick={remove}>✕</button></td>
-      </tr>
-      {open && (
-        <tr className="day-detail">
-          <td colSpan={8}>
-            <table>
-              <thead><tr><th>#</th><th>Payment Wallet</th><th>Amount</th></tr></thead>
-              <tbody>
-                {day.payments.map((p, k) => (
-                  <tr key={k}>
-                    <td className="muted">{k + 1}</td>
-                    <td><input className="wide-input" value={p.wallet} onChange={e => setPayment(k, { wallet: e.target.value })} maxLength={200} /></td>
-                    <td><input inputMode="decimal" value={p.amount} onChange={e => setPayment(k, { amount: e.target.value })} maxLength={40} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </td>
-        </tr>
-      )}
-    </>
-  );
+function renumber(days: Day[], first: string): Day[] {
+  return first.trim() ? days.map((d, i) => ({ ...d, number: incrementNumber(first.trim(), i) })) : days.map((d, i) => (i === 0 ? { ...d, number: first } : d));
 }
 
 /* ───────────────────────── History ───────────────────────── */

@@ -83,6 +83,13 @@ export class InvoiceService {
     await this.store.deleteInvoiceParty(id);
   }
 
+  /** Removes every saved vendor (before uploading a new list). Vouchers already generated are kept. */
+  async clearVendors(): Promise<number> {
+    const vendors = await this.store.listInvoiceParties("vendor");
+    for (const v of vendors) await this.store.deleteInvoiceParty(v.id);
+    return vendors.length;
+  }
+
   async saveWallet(w: { id?: number; label: string; address: string }) {
     const label = w.label.trim(), address = w.address.trim();
     if (!label || !address) throw new InvoiceError("Wallet label and address are required");

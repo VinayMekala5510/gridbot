@@ -300,6 +300,9 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
         if (method === "POST" && path === "/api/invoices/parties") {
           return send(res, 200, await inv.saveParty(parse(partySchema, await readJson(req, INVOICE_BODY)))), true;
         }
+        if (method === "DELETE" && path === "/api/invoices/vendors") {
+          return send(res, 200, { removed: await inv.clearVendors() }), true;
+        }
         if (method === "DELETE" && (m = path.match(/^\/api\/invoices\/parties\/(\d+)$/u))) {
           await inv.deleteParty(Number(m[1]));
           return send(res, 200, { ok: true }), true;

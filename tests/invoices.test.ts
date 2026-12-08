@@ -239,3 +239,25 @@ test("service: strict uploads use the page's Bill To / vendor; bulk import upser
   assert.equal(clients.find(c => c.name === "New Client Co")!.address, "10 New Road");
   assert.equal(clients.find(c => c.name === "7searchppc")!.address, "29079 Whitegate Highland, CA 92346");
 });
+
+test("service: clear all vendors keeps generated vouchers and other profiles", async () => {
+  const inv = new InvoiceService(new MemoryStore());
+  const setup = await inv.setup();
+  await inv.importParties("vendor", "v.csv", Buffer.from("Company Name,Address\nVendor A,1 Road\nVendor B,2 Road\n").toString("base64"));
+  const vendors = (await inv.setup()).parties.vendor;
+  assert.equal(vendors.length, 2);
+  const out = await inv.generateTo({
+    companyId: setup.parties.sender[0].id, vendorId: vendors[0].id, title: "Payment Voucher", currency: "USDT",
+    days: [{ number: "PV-0001", date: "2026-12-01", description: "Advertising Services", vendorId: null, payments: [{ wallet: "w", amount: "5" }] }],
+  });
+  assert.equal(await inv.clearVendors(), 2);
+  const after = await inv.setup();
+  assert.deepEqual(after.parties.vendor, []);
+  assert.equal(after.parties.sender.length, 1);
+  assert.equal(after.parties.client.length, 1);
+  assert.equal((await inv.history()).length, 1);
+  assert.ok((await inv.file(out.invoices[0].id)).docx.length > 0);
+  // A fresh list can be uploaded afterwards.
+  const again = await inv.importParties("vendor", "v.csv", Buffer.from("Company Name,Address\nVendor C,3 Road\n").toString("base64"));
+  assert.equal(again.added, 1);
+});
