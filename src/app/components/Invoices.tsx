@@ -56,12 +56,19 @@ function IssuerCell({ senders, pageId, value, linked, onChange }: {
 }) {
   const page = senders.find(s => s.id === pageId);
   const effective = value ?? pageId;
+  // Read-only: the layout model of the company issuing this row (set in Our Company → Edit).
+  const layout = DOC_LAYOUTS.find(l => l.id === (senders.find(s => s.id === effective)?.layout ?? "classic"));
   return (
     <div className="party-cell">
       <select value={value && value !== pageId ? value : ""} onChange={e => onChange(e.target.value ? Number(e.target.value) : null)} aria-label="Our Company">
         <option value="">{page ? `${page.name} (default)` : "— default —"}</option>
         {senders.filter(s => s.id !== pageId).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
       </select>
+      {layout && (
+        <span className="layout-tag" title={`Layout of this company (change it in Our Company → Edit): ${layout.hint}`}>
+          {layout.id === "classic" ? "Classic" : layout.name}
+        </span>
+      )}
       {linked !== undefined && (linked
         ? effective === linked
           ? <span className="link-tag kept" title="This wallet's documents were issued by this company before">↺ Remembered</span>
