@@ -228,6 +228,7 @@ export class InvoiceService {
     const { rows, warnings } = await this.sheet(async () => rowsToParties(await readTable(fileName, data)));
     const saved = await this.store.listInvoiceParties(kind);
     let added = 0, updated = 0, unchanged = 0;
+    const ids = new Set<number>();
     for (const r of rows) {
       const old = saved.find(p => p.name.trim().toLowerCase() === r.name.toLowerCase());
       let prefix = r.prefix || old?.prefix || "";
@@ -238,16 +239,35 @@ export class InvoiceService {
       }
       if (old) {
         const address = r.address || old.address;
+        ids.add(old.id);
         if (address === old.address && prefix === old.prefix) { unchanged++; continue; }
         const p = await this.store.saveInvoiceParty({ id: old.id, kind, name: old.name, address, contact: old.contact, prefix });
         saved[saved.indexOf(old)] = p;
         updated++;
       } else {
-        saved.push(await this.store.saveInvoiceParty({ kind, name: r.name, address: r.address, contact: "", logo: null, prefix }));
+        const p = await this.store.saveInvoiceParty({ kind, name: r.name, address: r.address, contact: "", logo: null, prefix });
+        saved.push(p);
+        ids.add(p.id);
         added++;
       }
     }
-    return { added, updated, unchanged, warnings };
+    return { added, updated, unchanged, warnings, ids: [...ids] };
+  }
+
+  /**
+   * Removes the profiles of one uploaded list (the ids its import returned). Vendors may all go; at least one
+   * Our Company / Bill To profile is always kept. Generated documents are kept.
+   */
+  async removeParties(kind: InvoicePartyKind, ids: number[]): Promise<{ removed: number; kept: number }> {
+    const all = await this.store.listInvoiceParties(kind);
+    const targets = all.filter(p => ids.includes(p.id));
+    let removed = 0;
+    for (const p of targets) {
+      if (kind !== "vendor" && all.length - removed <= 1) break;
+      await this.store.deleteInvoiceParty(p.id);
+      removed++;
+    }
+    return { removed, kept: targets.length - removed };
   }
 
   /** Runs a sheet reader, turning its errors into user-facing ones. */

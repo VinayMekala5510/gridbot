@@ -21,6 +21,25 @@ const partyLabel = (p: InvoiceParty) => (p.prefix ? `${p.name} (${p.prefix})` : 
 const prefixLookup = (parties: InvoiceParty[], fallbackId: number | null) => (id: number | null) =>
   parties.find(p => p.id === (id ?? fallbackId))?.prefix ?? "";
 
+/** An uploaded file: its name, a short result, and the ids of the profiles a company list saved. */
+type Uploaded = { name: string; detail: string; ids?: number[] };
+type ImportResult = { added: number; updated: number; unchanged: number; warnings: string[]; ids: number[] };
+
+const importDetail = (r: ImportResult, plural: string) =>
+  `${r.ids.length} ${plural} · ${r.added} added, ${r.updated} updated${r.warnings.length ? ` · ${r.warnings.length} note${r.warnings.length === 1 ? "" : "s"}` : ""}`;
+
+/** Uploaded file name with a × that removes it. */
+function FileChip({ file, onRemove, disabled, removeLabel }: { file: Uploaded; onRemove: () => void; disabled?: boolean; removeLabel: string }) {
+  return (
+    <span className="file-chip">
+      <span className="file-chip-icon" aria-hidden="true">📄</span>
+      <span className="file-chip-name" title={file.name}>{file.name}</span>
+      {file.detail && <span className="file-chip-detail">{file.detail}</span>}
+      <button type="button" className="file-chip-x" title={removeLabel} aria-label={`${removeLabel}: ${file.name}`} disabled={disabled} onClick={onRemove}>×</button>
+    </span>
+  );
+}
+
 /** Where a row's party came from: its wallet was remembered, the user changed it, or the wallet is new. */
 function LinkTag({ linkedTo, partyId }: { linkedTo?: number | null; partyId: number | null }) {
   if (!linkedTo) return <span className="link-tag new" title="New wallet — linked to this company when you click Generate">New</span>;
@@ -116,7 +135,9 @@ function textToBase64(text: string): string {
 }
 
 /** Excel/CSV file or a table pasted from Excel → many profiles saved at once (same name = updated). */
-function BulkImport({ kind, reload, notify, onDone }: { kind: InvoicePartyKind; reload: () => Promise<void>; notify: Notify; onDone: () => void }) {
+function BulkImport({ kind, reload, notify, onDone, onImported }: {
+  kind: InvoicePartyKind; reload: () => Promise<void>; notify: Notify; onDone: () => void; onImported: (file: Uploaded) => void;
+}) {
   const [paste, setPaste] = useState("");
   const [busy, setBusy] = useState(false);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -124,10 +145,10 @@ function BulkImport({ kind, reload, notify, onDone }: { kind: InvoicePartyKind; 
   async function send(fileName: string, data: string) {
     setBusy(true);
     try {
-      const r = await api<{ added: number; updated: number; unchanged: number; warnings: string[] }>(
-        "/api/invoices/parties/import", "POST", { kind, fileName, data });
+      const r = await api<ImportResult>("/api/invoices/parties/import", "POST", { kind, fileName, data });
       await reload();
       setWarnings(r.warnings);
+      onImported({ name: fileName === "pasted.tsv" ? "Pasted rows" : fileName, detail: importDetail(r, PARTY_TEXT[kind].plural), ids: r.ids });
       notify("ok", `Imported: ${r.added} added, ${r.updated} updated${r.unchanged ? `, ${r.unchanged} already up to date` : ""}.`);
       if (!r.warnings.length) onDone();
     } catch (err) {
@@ -186,6 +207,7 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
 }) {
   const [edit, setEdit] = useState<Partial<InvoiceParty> | null>(null);
   const [bulk, setBulk] = useState(false);
+  const [listFile, setListFile] = useState<Uploaded | null>(null);
   const [busy, setBusy] = useState(false);
   const text = PARTY_TEXT[kind];
   const current = parties.find(p => p.id === value) ?? null;
@@ -235,6 +257,23 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
     }
   }
 
+  /** × on the uploaded list: removes the profiles that file saved, so a new list can replace it. */
+  async function removeList() {
+    if (!listFile?.ids?.length) return setListFile(null);
+    if (!window.confirm(`Remove the ${listFile.ids.length} ${text.plural} saved from ${listFile.name}? Past invoices are kept.`)) return;
+    setBusy(true);
+    try {
+      const r = await api<{ removed: number; kept: number }>("/api/invoices/parties/remove", "POST", { kind, ids: listFile.ids });
+      await reload();
+      setListFile(null);
+      notify("ok", `Removed ${r.removed} ${text.plural}${r.kept ? ` (kept ${r.kept}: at least one is needed)` : ""}.`);
+    } catch (err) {
+      notify("error", (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="stack">
       <Field label={text.title}>
@@ -251,7 +290,8 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
           {bulk ? "Close bulk import" : `⇪ Bulk import ${text.plural} (Excel / CSV / paste)`}
         </button>
       )}
-      {bulk && <BulkImport kind={kind} reload={reload} notify={notify} onDone={() => setBulk(false)} />}
+      {listFile && <FileChip file={listFile} disabled={busy} removeLabel={`Remove this list's ${text.plural}`} onRemove={() => void removeList()} />}
+      {bulk && <BulkImport kind={kind} reload={reload} notify={notify} onDone={() => setBulk(false)} onImported={setListFile} />}
       {current && !edit && !bulk && (
         <div className="party-preview">
           {current.logo && <img src={current.logo} alt="" />}
@@ -396,7 +436,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   }, [senders, clients, senderId, clientId, setup.wallets]);
 
   const [warnings, setWarnings] = useState<string[]>([]);
-  const [fileName, setFileName] = useState("");
+  const [salesFile, setSalesFile] = useState<Uploaded | null>(null);
   const [combine, setCombine] = useState(true);
 
   /** SALES sheet → replaces the table. Blank numbers/dates continue from the first row's number/date and the +1 Day/Month choice. */
@@ -413,7 +453,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
       const defaultWallet = setup.wallets[0]?.id ?? null;
       setRows(r.rows.map(x => ({ ...x, walletId: x.walletId ?? defaultWallet })));
       setWarnings(r.warnings);
-      setFileName(`${file.name}: ${r.rows.length} invoice${r.rows.length === 1 ? "" : "s"}${r.remembered ? ` · ${r.remembered} by remembered wallet` : ""}`);
+      setSalesFile({ name: file.name, detail: `${r.rows.length} invoice${r.rows.length === 1 ? "" : "s"}${r.remembered ? ` · ${r.remembered} by remembered wallet` : ""}` });
       await reload(); // new wallets from the sheet
       notify("ok", `${r.rows.length} invoice row${r.rows.length === 1 ? "" : "s"} loaded from ${file.name}.`);
     } catch (err) {
@@ -421,6 +461,13 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
     } finally {
       setBusy(false);
     }
+  }
+
+  /** × on the payments file: back to one empty row, ready for a new file. */
+  function removeSalesFile() {
+    setSalesFile(null);
+    setWarnings([]);
+    setRows(renumber([{ number: "", date: today(), description: rows[0]?.description || "Advertising Services", amount: "", walletId: setup.wallets[0]?.id ?? null }]));
   }
 
   const next = (r: FromRow): FromRow => {
@@ -486,9 +533,9 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
             <input type="file" accept=".xlsx,.csv,.tsv,.txt" hidden disabled={busy}
               onChange={e => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
           </label>
+          {salesFile && <FileChip file={salesFile} disabled={busy} removeLabel="Remove file and clear the table" onRemove={removeSalesFile} />}
           <button type="button" className="btn ghost" onClick={() => download("/api/invoices/sample-sales.xlsx")}>Download Sample Excel</button>
         </div>
-        {fileName && <span className="loaded-line">✓ {fileName} — the table below was replaced.</span>}
         {warnings.length > 0 && (
           <ul className="invoice-warnings">
             {warnings.slice(0, 8).map(w => <li key={w}>{w}</li>)}
@@ -582,7 +629,8 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   const [vendorId, setVendorId] = useState<number | null>(vendors[0]?.id ?? null);
   const [showVendors, setShowVendors] = useState(false);
   const [days, setDays] = useState<Day[]>([]);
-  const [loaded, setLoaded] = useState("");
+  const [paymentsFile, setPaymentsFile] = useState<Uploaded | null>(null);
+  const [vendorFile, setVendorFile] = useState<Uploaded | null>(null);
   const [busy, setBusy] = useState<"" | "vendors" | "payments" | "generate">("");
   /** Numbering for vendors without a shortcut. */
   const [firstNumber, setFirstNumber] = useState(VOUCHER.firstNumber);
@@ -619,17 +667,31 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   }
 
   const uploadVendors = (file: File) => run("vendors", async () => {
-    const r = await api<{ added: number; updated: number; unchanged: number; warnings: string[] }>(
-      "/api/invoices/parties/import", "POST", { kind: "vendor", ...(await fileBody(file)) });
+    const r = await api<ImportResult>("/api/invoices/parties/import", "POST", { kind: "vendor", ...(await fileBody(file)) });
     await reload();
+    setVendorFile({ name: file.name, detail: importDetail(r, "vendors"), ids: r.ids });
     notify("ok", `Vendors: ${r.added} added, ${r.updated} updated${r.unchanged ? `, ${r.unchanged} unchanged` : ""}${r.warnings.length ? ` (${r.warnings.length} rows skipped)` : ""}.`);
   });
+
+  /** × on the vendor list file: removes the vendors that file saved (generated vouchers are kept). */
+  const removeVendorFile = () => {
+    if (!vendorFile) return;
+    const ids = vendorFile.ids ?? [];
+    if (ids.length && !window.confirm(`Remove the ${ids.length} vendors saved from ${vendorFile.name}? Vouchers you already generated are kept.`)) return;
+    void run("vendors", async () => {
+      if (ids.length) await api("/api/invoices/parties/remove", "POST", { kind: "vendor", ids });
+      await reload();
+      setVendorFile(null);
+      notify("ok", `Removed the vendors from ${vendorFile.name}.`);
+    });
+  };
 
   const clearVendors = () => {
     if (!vendors.length || !window.confirm(`Delete all ${vendors.length} saved vendors? Vouchers you already generated are kept.`)) return;
     void run("vendors", async () => {
       await api("/api/invoices/vendors", "DELETE");
       await reload();
+      setVendorFile(null);
       notify("ok", "Vendor list cleared.");
     });
   };
@@ -649,8 +711,8 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
       number: d.number, date: d.date, description: d.description, vendorId: d.vendorId, linkedTo: d.linkedTo ?? null, payments: d.payments,
     })));
     const skipped = r.warnings.filter(w => w.startsWith("Row ")).length;
-    setLoaded(`${file.name}: ${r.rows} payment${r.rows === 1 ? "" : "s"} → ${r.days.length} voucher${r.days.length === 1 ? "" : "s"}`
-      + `${r.remembered ? ` · ${r.remembered} by remembered wallet` : ""}${skipped ? ` · ${skipped} row${skipped === 1 ? "" : "s"} skipped` : ""}`);
+    setPaymentsFile({ name: file.name, detail: `${r.rows} payment${r.rows === 1 ? "" : "s"} → ${r.days.length} voucher${r.days.length === 1 ? "" : "s"}`
+      + `${r.remembered ? ` · ${r.remembered} by remembered wallet` : ""}${skipped ? ` · ${skipped} row${skipped === 1 ? "" : "s"} skipped` : ""}` });
   });
 
   const setDay = (i: number, patch: Partial<Day>) => setDays(ds => ds.map((d, j) => (j === i ? { ...d, ...patch } : d)));
@@ -704,6 +766,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
       <Card title="Vendors (Paid To)" icon="②">
         <div className="inline wrap">
           <FilePick label="Upload Excel" busy={busy === "vendors"} onFile={f => void uploadVendors(f)} />
+          {vendorFile && <FileChip file={vendorFile} disabled={busy !== ""} removeLabel="Remove this file's vendors" onRemove={removeVendorFile} />}
           <button type="button" className="link-btn" onClick={() => download("/api/invoices/sample-parties.xlsx")}>Download sample</button>
         </div>
         <span className="muted small">
@@ -745,13 +808,14 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
       <Card title="Upload Payments File" icon="③">
         <div className="inline wrap">
           <FilePick label="Upload Payments File" busy={busy === "payments"} onFile={f => void uploadPayments(f)} />
+          {paymentsFile && <FileChip file={paymentsFile} disabled={busy !== ""} removeLabel="Remove file and clear the vouchers"
+            onRemove={() => { setPaymentsFile(null); setDays([]); }} />}
           <button type="button" className="link-btn" onClick={() => download("/api/invoices/sample.xlsx")}>Download sample</button>
         </div>
         <span className="muted small">
           Columns read: <b>Date</b>, <b>Amount</b>, <b>Wallet Address</b>. A wallet used before goes to the same vendor again and
           continues that vendor&rsquo;s numbers; new wallets go to <b>Paid to</b>. One voucher per vendor per date.
         </span>
-        {loaded && <span className="loaded-line">✓ {loaded}</span>}
       </Card>
 
       <Card title={`Vouchers (${days.length})`} icon="④" className="vendor-preview">
@@ -809,7 +873,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
             <button type="button" className="btn secondary" disabled={days.length >= 500} onClick={() => addVouchers(1)}>＋ Add row</button>
             <button type="button" className="btn secondary" disabled={days.length >= 500} onClick={() => addVouchers(5)}>＋ Add 5 rows</button>
             {days.length > 0 && (
-              <button type="button" className="btn ghost" onClick={() => { if (window.confirm("Remove every row from the table?")) setDays([]); }}>Clear table</button>
+              <button type="button" className="btn ghost" onClick={() => { if (window.confirm("Remove every row from the table?")) { setDays([]); setPaymentsFile(null); } }}>Clear table</button>
             )}
             <button type="button" className="btn primary big push-right" disabled={busy !== "" || days.length === 0} onClick={() => void generate()}>
               {busy === "generate" ? "Generating…" : days.length <= 1 ? "Generate voucher (.docx)" : `Generate ${days.length} vouchers (.zip)`}

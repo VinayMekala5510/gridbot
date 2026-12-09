@@ -119,6 +119,7 @@ const salesUploadSchema = z.object({
   combine: z.boolean().default(false),
   clientId: z.number().int().positive().nullable().default(null),
 });
+const removePartiesSchema = z.object({ kind: z.enum(["sender", "client", "vendor"]), ids: z.array(z.number().int().positive()).max(1000) });
 const importSchema = z.object({
   kind: z.enum(["sender", "client", "vendor"]), fileName: z.string().max(200), data: z.string().max(INVOICE_BODY),
 });
@@ -302,6 +303,10 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
         }
         if (method === "POST" && path === "/api/invoices/parties") {
           return send(res, 200, await inv.saveParty(parse(partySchema, await readJson(req, INVOICE_BODY)))), true;
+        }
+        if (method === "POST" && path === "/api/invoices/parties/remove") {
+          const body = parse(removePartiesSchema, await readJson(req));
+          return send(res, 200, await inv.removeParties(body.kind, body.ids)), true;
         }
         if (method === "DELETE" && path === "/api/invoices/vendors") {
           return send(res, 200, { removed: await inv.clearVendors() }), true;

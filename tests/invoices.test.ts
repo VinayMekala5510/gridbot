@@ -347,3 +347,15 @@ test("shortcut import: blank keeps the saved one, a taken one is refused", async
   await assert.rejects(inv.saveParty({ kind: "vendor", name: "C Co", address: "", contact: "", prefix: "aaa" }), /AAA is already used by A Co/u);
   assert.equal((await inv.saveParty({ ...a, prefix: "aaa1" })).prefix, "AAA1");
 });
+
+test("removing an uploaded list deletes only its profiles (keeping one Bill To)", async () => {
+  const inv = new InvoiceService(new MemoryStore());
+  await inv.importParties("vendor", "old.csv", b64("Company Name\nKeep Co\n"));
+  const r = await inv.importParties("vendor", "v.csv", b64("Company Name\nA Co\nB Co\nKeep Co\n"));
+  assert.equal(r.ids.length, 3);
+  assert.deepEqual(await inv.removeParties("vendor", r.ids), { removed: 3, kept: 0 });
+  assert.deepEqual((await inv.setup()).parties.vendor, []);
+  const c = await inv.importParties("client", "c.csv", b64("Company Name\n7searchppc\nNew Client\n"));
+  assert.deepEqual(await inv.removeParties("client", c.ids), { removed: 1, kept: 1 });
+  assert.equal((await inv.setup()).parties.client.length, 1);
+});

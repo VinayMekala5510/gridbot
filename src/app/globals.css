@@ -549,3 +549,10 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .wallet-input { min-width: 220px; font-family: var(--mono); font-size: 12px; }
 .amount-input { width: 110px; text-align: right; }
 .empty-row { text-align: center; padding: 18px 8px; }
+.file-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 4px 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); font-size: 13px; }
+.file-chip-name { flex: 0 1 auto; min-width: 80px; font-weight: 600; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-chip-detail { flex: 0 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.file-chip-x { flex-shrink: 0; }
+.file-chip-x { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; }
+.file-chip-x:hover:not(:disabled) { background: rgba(255, 46, 67, .15); color: var(--danger); }
+.file-chip-x:disabled { opacity: .5; cursor: default; }
