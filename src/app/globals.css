@@ -572,3 +572,6 @@ tr.has-lines > td { border-bottom: none; }
 .lines-note.need { color: var(--warn, #d97706); font-weight: 600; }
 .set-all-lines { margin: 4px 0 8px; }
 .set-all-lines select { min-width: 200px; }
+.line-from { font-size: .8em; white-space: nowrap; color: var(--muted); }
+.line-from.file { color: var(--accent, #2563eb); }
+.line-from.wallet { color: #0f766e; }

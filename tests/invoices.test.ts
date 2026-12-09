@@ -480,3 +480,52 @@ test("lines 2+ default: filled on upload in both modes, must be a saved descript
   const after = await inv.parseUpload("p.csv", b64(sheet), "PV-0001", "Advertising Services", null);
   assert.deepEqual(after.days[0].payments.map(p => p.description), [undefined, "", ""]);
 });
+
+test("line descriptions: file column first, then the wallet's remembered one, then the default", async () => {
+  const inv = new InvoiceService(new MemoryStore());
+  const b64 = (s: string) => Buffer.from(s).toString("base64");
+  const setup = await inv.setup();
+  const vendor = await inv.saveParty({ kind: "vendor", name: "Vendor A", address: "", contact: "" });
+  const base = { companyId: setup.parties.sender[0].id, vendorId: vendor.id, title: "Payment Voucher", currency: "USDT" };
+  const plain = "Date,Amount,Wallet Address\n01-12-2026,100,WA\n01-12-2026,50,WB\n01-12-2026,25,WC\n";
+
+  // 1st upload: nothing known → lines 2+ empty; the user picks, Generate saves WB and WC.
+  const first = await inv.parseUpload("p.csv", b64(plain), "PV-0001", "Advertising Services", null);
+  assert.deepEqual(first.days[0].payments.map(p => [p.description, p.from]), [[undefined, undefined], ["", undefined], ["", undefined]]);
+  const picked = first.days.map(d => ({ ...d, payments: d.payments.map((p, j) => (j === 1 ? { ...p, description: "SEO Services" } : j === 2 ? { ...p, description: "Hosting Services" } : p)) }));
+  await inv.generateTo({ ...base, days: picked });
+
+  // 2nd upload: remembered per wallet (any order); a new wallet takes the default.
+  await inv.importDescriptions("d.csv", b64("Description\nContent Writing\n"));
+  await inv.setLineDefault("Content Writing");
+  const second = await inv.parseUpload("p.csv", b64("Date,Amount,Wallet Address\n02-12-2026,10,WA\n02-12-2026,20,WC\n02-12-2026,30,WB\n02-12-2026,40,WD\n02-12-2026,45,WE\n"), "", "Advertising Services", null);
+  assert.deepEqual(second.days[0].payments.map(p => [p.description, p.from]),
+    [[undefined, undefined], ["Hosting Services", "wallet"], ["SEO Services", "wallet"]]);
+  // New wallets (not linked to a vendor yet) make a voucher of their own; their line 2 takes the default.
+  assert.deepEqual(second.days[1].payments.map(p => [p.wallet, p.description, p.from]), [["WD", undefined, undefined], ["WE", "Content Writing", "default"]]);
+  assert.equal(second.days[0].description, "Advertising Services");
+
+  // Description column wins for new and remembered wallets, line 1 included; blank cells fall back.
+  const withCol = "Date,Amount,Wallet Address,Description\n03-12-2026,10,WA,Consulting\n03-12-2026,20,WB,Design Work\n03-12-2026,30,WC,\n";
+  const third = await inv.parseUpload("p.csv", b64(withCol), "PV-0005", "Advertising Services", null);
+  assert.equal(third.days[0].description, "Consulting");
+  assert.deepEqual(third.days[0].payments.map(p => [p.description, p.from]), [[undefined, "file"], ["Design Work", "file"], ["Hosting Services", "wallet"]]);
+
+  // Editing a line in the preview and generating updates that wallet's saved description.
+  const edited = third.days.map(d => ({ ...d, payments: d.payments.map((p, j) => (j === 2 ? { ...p, description: "Server Rental" } : p)) }));
+  await inv.generateTo({ ...base, days: edited });
+  const fourth = await inv.parseUpload("p.csv", b64("Date,Amount,Wallet Address\n04-12-2026,1,WA\n04-12-2026,2,WC\n04-12-2026,3,WB\n"), "", "Advertising Services", null);
+  assert.deepEqual(fourth.days[0].payments.slice(1).map(p => p.description), ["Server Rental", "Design Work"]);
+
+  // SALES keeps its own memory (client wallets), with the same rules.
+  const req = { senderId: setup.parties.sender[0].id, clientId: setup.parties.client[0].id };
+  const fill = { firstNumber: "INV-0001", startDate: "", step: "day" as const, description: "", combine: true };
+  const s1 = await inv.parseSales("s.csv", b64(plain), fill);
+  assert.deepEqual(s1.rows[0].lines!.map(l => [l.description, l.from]), [["Advertising Services", undefined], ["Content Writing", "default"], ["Content Writing", "default"]]);
+  await inv.generateFrom({ ...req, rows: s1.rows.map(r => ({ ...r, lines: r.lines!.map((l, j) => (j === 1 ? { ...l, description: "Media Buying" } : l)) })) });
+  const s2 = await inv.parseSales("s.csv", b64(plain.replace(/01-12/gu, "05-12")), fill);
+  // WA is now linked to the client (its own invoice); WB + WC share one, and WC fills from its saved description.
+  assert.deepEqual(s2.rows.find(r => r.lines)!.lines!.map(l => [l.wallet, l.description, l.from]), [["WB", "Advertising Services", undefined], ["WC", "Content Writing", "wallet"]]);
+  const s3 = await inv.parseSales("s.csv", b64(withCol), { ...fill, combine: false });
+  assert.deepEqual(s3.rows.map(r => r.description), ["Consulting", "Design Work", "Advertising Services"]);
+});

@@ -4,7 +4,7 @@ import {
   addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, displayDate, isIsoDate, money, numberRows,
 } from "@/shared/invoices";
 import type {
-  DayPayment, FromRow, InvoiceDescription, InvoiceLine, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet,
+  DayPayment, FromRow, InvoiceDescription, InvoiceLine, LineSource, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet,
 } from "@/shared/invoices";
 import { api, timeAgo } from "../lib/client";
 import { Card, Field } from "./ui";
@@ -488,13 +488,13 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   const setLine = (i: number, line: number, text: string) => setRows(rs => rs.map((r, j) => (j !== i ? r : {
     ...r,
     description: line === 0 ? text : r.description,
-    lines: r.lines?.map((l, k) => (k === line ? { ...l, description: text } : l)),
+    lines: r.lines?.map((l, k) => (k === line ? { ...l, description: text, from: undefined } : l)),
   })));
   const salesLines = (r: FromRow): InvoiceLine[] => (r.lines ?? []).map((l, k) => (k === 0 ? { ...l, description: r.description } : l));
   const missing = missingLines(rows.filter(r => (r.lines?.length ?? 0) > 1).map(salesLines));
   const extraLines = rows.reduce((n, r) => n + Math.max(0, (r.lines?.length ?? 0) - 1), 0);
   const setAllLines = (text: string) => setRows(rs => rs.map(r => ((r.lines?.length ?? 0) > 1
-    ? { ...r, lines: r.lines!.map((l, k) => (k ? { ...l, description: text } : l)) } : r)));
+    ? { ...r, lines: r.lines!.map((l, k) => (k ? { ...l, description: text, from: undefined } : l)) } : r)));
   const setClient = (i: number, id: number | null) => setRows(rs => renumber(rs.map((r, j) => (j === i ? { ...r, clientId: id } : r))));
   const changeBillTo = (id: number) => { setClientId(id); setRows(rs => renumber(rs, id)); };
   const changeFirst = (v: string) => { setFirstNumber(v); setRows(rs => renumber(rs, clientId, v)); };
@@ -530,7 +530,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
       <Card title="Upload invoices" icon="⇪">
         <p className="muted small">
           Excel (.xlsx) or CSV. Only these header columns are read — every other column is ignored:{" "}
-          <b>Date</b> (or <b>Date(UTC)</b>), <b>Amount</b>, <b>Wallet Address</b> (or <b>Payment Wallet</b> / <b>Address</b>). A wallet used before is billed to the
+          <b>Date</b> (or <b>Date(UTC)</b>), <b>Amount</b>, <b>Wallet Address</b> (or <b>Payment Wallet</b> / <b>Address</b>), and optionally <b>Description</b>. A wallet used before is billed to the
           same client again and continues that client&rsquo;s numbers (e.g. IDMG-003 after IDMG-002); a new wallet goes to the{" "}
           <b>Bill To</b> selected above ({defaultClient?.name ?? "—"}). Line 1 is &ldquo;{DEFAULT_DESCRIPTION}&rdquo;; with several
           payments on a date, each payment is its own line and lines 2+ get the default from <b>Descriptions</b>.
@@ -721,8 +721,9 @@ function DescriptionsCard({ descriptions, lineDefault, reload, notify }: {
         {file && <FileChip file={file} disabled={busy} removeLabel="Remove this file's descriptions" onRemove={removeFile} />}
       </div>
       <span className="muted small">
-        Excel (.xlsx) or CSV with a <b>Description</b> column. Line 1 of every invoice and voucher is &ldquo;{DEFAULT_DESCRIPTION}&rdquo;;
-        when a date has several payments, lines 2, 3… get the default below (change any line in the table).
+        Excel (.xlsx) or CSV with a <b>Description</b> column. Line 1 of every invoice and voucher is &ldquo;{DEFAULT_DESCRIPTION}&rdquo;.
+        When a date has several payments, lines 2, 3… are filled from the payments file&rsquo;s own <b>Description</b> column if it has one,
+        else from the description last used for that wallet (saved when you Generate), else the default below. Every line stays editable.
       </span>
       {descriptions.length > 0 && (
         <Field label="Lines 2+ default (filled on upload)">
@@ -755,6 +756,8 @@ function DescriptionsCard({ descriptions, lineDefault, reload, notify }: {
   );
 }
 
+const LINE_FROM: Record<LineSource, string> = { file: "from file", wallet: "↺ remembered", default: "default" };
+
 /** "Set all lines 2+ to [description] [Apply]" above the preview table. */
 function SetAllLines({ descriptions, initial, count, onApply }: {
   descriptions: InvoiceDescription[]; initial: string; count: number; onApply: (text: string) => void;
@@ -784,7 +787,7 @@ function LinesEditor({ lines, descriptions, currency, onDescription }: {
   const total = sum(lines.map(l => l.amount));
   return (
     <table className="lines-table">
-      <thead><tr><th>Line</th><th>Wallet</th><th>Description</th><th className="right">Amount ({currency})</th></tr></thead>
+      <thead><tr><th>Line</th><th>Wallet</th><th>Description</th><th className="right">Amount ({currency})</th><th /></tr></thead>
       <tbody>
         {lines.map((l, j) => {
           const options = descriptions.map(d => d.text);
@@ -805,11 +808,12 @@ function LinesEditor({ lines, descriptions, currency, onDescription }: {
                 )}
               </td>
               <td className="mono right">{money(l.amount)}</td>
+              <td>{l.from && <span className={`line-from ${l.from}`}>{LINE_FROM[l.from]}</span>}</td>
             </tr>
           );
         })}
       </tbody>
-      <tfoot><tr><td colSpan={3} className="right">Invoice total ({lines.length} lines)</td><td className="mono right">{money(total)}</td></tr></tfoot>
+      <tfoot><tr><td colSpan={3} className="right">Invoice total ({lines.length} lines)</td><td className="mono right">{money(total)}</td><td /></tr></tfoot>
     </table>
   );
 }
@@ -934,13 +938,13 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   /** One-payment voucher (typed in, or uploaded with a single payment): its wallet and amount are edited in the table. */
   /** Line 1 is the voucher's description; lines 2+ are each payment's own. */
   const setLine = (i: number, line: number, text: string) => setDays(ds => ds.map((d, j) => (j !== i ? d : line === 0
-    ? { ...d, description: text }
-    : { ...d, payments: d.payments.map((p, k) => (k === line ? { ...p, description: text } : p)) })));
-  const dayLines = (d: Day): InvoiceLine[] => d.payments.map((p, k) => ({ wallet: p.wallet, amount: p.amount, description: k === 0 ? d.description : p.description ?? "" }));
+    ? { ...d, description: text, payments: d.payments.map((p, k) => (k === 0 ? { ...p, from: undefined } : p)) }
+    : { ...d, payments: d.payments.map((p, k) => (k === line ? { ...p, description: text, from: undefined } : p)) })));
+  const dayLines = (d: Day): InvoiceLine[] => d.payments.map((p, k) => ({ wallet: p.wallet, amount: p.amount, from: p.from, description: k === 0 ? d.description : p.description ?? "" }));
   const missing = missingLines(days.filter(d => d.payments.length > 1).map(dayLines));
   const extraLines = days.reduce((n, d) => n + Math.max(0, d.payments.length - 1), 0);
   const setAllLines = (text: string) => setDays(ds => ds.map(d => (d.payments.length > 1
-    ? { ...d, payments: d.payments.map((p, k) => (k ? { ...p, description: text } : p)) } : d)));
+    ? { ...d, payments: d.payments.map((p, k) => (k ? { ...p, description: text, from: undefined } : p)) } : d)));
   const setPayment = (i: number, patch: Partial<DayPayment>) =>
     setDays(ds => ds.map((d, j) => (j === i ? { ...d, payments: [{ ...(d.payments[0] ?? { wallet: "", amount: "" }), ...patch }] } : d)));
 
@@ -1036,7 +1040,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
           <button type="button" className="link-btn" onClick={() => download("/api/invoices/sample.xlsx")}>Download sample</button>
         </div>
         <span className="muted small">
-          Columns read: <b>Date</b> (or <b>Date(UTC)</b>), <b>Amount</b>, <b>Wallet Address</b> (or <b>Address</b>). A wallet used before goes to the same vendor again and
+          Columns read: <b>Date</b> (or <b>Date(UTC)</b>), <b>Amount</b>, <b>Wallet Address</b> (or <b>Address</b>), and optionally <b>Description</b>. A wallet used before goes to the same vendor again and
           continues that vendor&rsquo;s numbers; new wallets go to <b>Paid to</b>. One voucher per vendor per date.
         </span>
       </Card>

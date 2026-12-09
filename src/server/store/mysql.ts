@@ -176,6 +176,14 @@ const SCHEMA = [
     updated_at DATETIME(3) NOT NULL,
     UNIQUE KEY uq_wallet_links (kind, wallet)
   ) ENGINE=InnoDB`,
+  `CREATE TABLE IF NOT EXISTS invoice_wallet_descriptions (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    kind VARCHAR(10) NOT NULL,
+    wallet VARCHAR(200) NOT NULL,
+    text VARCHAR(500) NOT NULL,
+    updated_at DATETIME(3) NOT NULL,
+    UNIQUE KEY uq_wallet_descriptions (kind, wallet)
+  ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS invoice_descriptions (
     id INT AUTO_INCREMENT PRIMARY KEY,
     text VARCHAR(500) NOT NULL,
@@ -632,6 +640,15 @@ export class MysqlStore implements Store {
     await this.pool.execute(
       "INSERT INTO invoice_wallet_links (kind, wallet, party_id, party_name, updated_at) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE party_id = VALUES(party_id), party_name = VALUES(party_name), updated_at = VALUES(updated_at)",
       [l.kind, l.wallet, l.partyId, l.partyName, new Date()]);
+  }
+  async listWalletDescriptions(kind: "client" | "vendor") {
+    const [rows] = await this.pool.execute<Row[]>("SELECT kind, wallet, text FROM invoice_wallet_descriptions WHERE kind = ?", [kind]);
+    return rows.map(r => ({ kind: r.kind as "client" | "vendor", wallet: String(r.wallet), text: String(r.text) }));
+  }
+  async saveWalletDescription(d: { kind: "client" | "vendor"; wallet: string; text: string }) {
+    await this.pool.execute(
+      "INSERT INTO invoice_wallet_descriptions (kind, wallet, text, updated_at) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE text = VALUES(text), updated_at = VALUES(updated_at)",
+      [d.kind, d.wallet, d.text, new Date()]);
   }
   async listInvoiceDescriptions() {
     const [rows] = await this.pool.execute<Row[]>("SELECT id, text FROM invoice_descriptions ORDER BY id");

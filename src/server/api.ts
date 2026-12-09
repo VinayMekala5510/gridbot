@@ -98,7 +98,7 @@ const fromSchema = z.object({
     number: z.string().max(80), date: isoDate, description: z.string().max(500), amount: money,
     walletId: z.number().int().positive().nullable(),
     clientId: z.number().int().positive().nullable().optional(),
-    lines: z.array(z.object({ description: z.string().max(500).default(""), amount: money })).max(5000).optional(),
+    lines: z.array(z.object({ description: z.string().max(500).default(""), amount: money, wallet: z.string().max(200).optional() })).max(5000).optional(),
   })).max(500),
 });
 const toSchema = z.object({

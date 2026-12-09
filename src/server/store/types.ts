@@ -1,5 +1,7 @@
 import type { RecoveryLot } from "../../shared/types";
-import type { InvoiceDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceWallet, WalletLink } from "../../shared/invoices";
+import type {
+  InvoiceDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceWallet, WalletDescription, WalletLink,
+} from "../../shared/invoices";
 import type { BasketKind, BasketReason, BotConfig, Direction, BotStatus, ExchangeId, OrderRole, OrderStatus, Side } from "../../shared/types";
 
 export interface AccountRecord {
@@ -203,6 +205,9 @@ export interface Store {
   /** Every document number issued in one mode (for the shortcut counters). */
   listInvoiceNumbers(mode: InvoiceMode): Promise<string[]>;
   listWalletLinks(kind: WalletLink["kind"]): Promise<WalletLink[]>;
+  listWalletDescriptions(kind: WalletDescription["kind"]): Promise<WalletDescription[]>;
+  /** Creates or replaces the description of (kind, wallet). */
+  saveWalletDescription(d: WalletDescription): Promise<void>;
   /** Saved descriptions for invoice lines 2+, oldest first. */
   listInvoiceDescriptions(): Promise<InvoiceDescription[]>;
   /** Adds one description (the caller skips ones already saved). */

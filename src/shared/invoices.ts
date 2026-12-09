@@ -64,6 +64,18 @@ export interface InvoiceLine {
   description: string;
   amount: string;
   wallet?: string;
+  /** Where an uploaded line's description came from (display only). */
+  from?: LineSource;
+}
+
+/** file = the payments file's Description column, wallet = remembered for that wallet, default = the lines 2+ default. */
+export type LineSource = "file" | "wallet" | "default";
+
+/** A saved Wallet Address → description (for lines 2+), per mode. */
+export interface WalletDescription {
+  kind: "client" | "vendor";
+  wallet: string;
+  text: string;
 }
 
 /**
@@ -89,6 +101,8 @@ export interface DayPayment {
   amount: string;
   /** Line description for lines 2+ (line 1 uses the voucher's description). */
   description?: string;
+  /** Where an uploaded line's description came from (display only). */
+  from?: LineSource;
 }
 
 /** One VENDOR voucher: every payment to one vendor on one date, summed. */

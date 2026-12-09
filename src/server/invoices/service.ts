@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import Decimal from "decimal.js";
 import JSZip from "jszip";
 import { cleanPrefix, isIsoDate, lineDescriptions, nextCounters, numberRows, prefixNumber } from "../../shared/invoices";
-import type { DayRecord, FromRow, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, WalletLink } from "../../shared/invoices";
+import type { DayPayment, DayRecord, FromRow, LineSource, WalletDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, WalletLink } from "../../shared/invoices";
 import type { Store } from "../store/types";
 import { dayRecordDocx, fromInvoiceDocx, readLogo } from "./docx";
 import {
@@ -183,6 +183,28 @@ export class InvoiceService {
     }
   }
 
+  /**
+   * Description of an uploaded line 2+: the file's Description cell, else the wallet's remembered description,
+   * else the lines 2+ default, else "" (the user picks it).
+   */
+  private async lineFiller(kind: WalletDescription["kind"]) {
+    const memory = new Map((await this.store.listWalletDescriptions(kind)).map(d => [d.wallet, d.text]));
+    const fallback = await this.lineDefault();
+    return (wallet: string, fileText: string | undefined): { description: string; from?: LineSource } => {
+      if (fileText?.trim()) return { description: fileText.trim(), from: "file" };
+      const kept = memory.get(wallet.trim());
+      if (kept) return { description: kept, from: "wallet" };
+      return fallback ? { description: fallback, from: "default" } : { description: "" };
+    };
+  }
+
+  /** Saves the description of each wallet on lines 2+ (the last one wins when a wallet appears twice). */
+  private async rememberDescriptions(kind: WalletDescription["kind"], pairs: { wallet?: string; text: string }[]) {
+    const last = new Map<string, string>();
+    for (const { wallet, text } of pairs) if (wallet?.trim() && text.trim()) last.set(wallet.trim().slice(0, 200), text.trim().slice(0, 500));
+    for (const [wallet, text] of last) await this.store.saveWalletDescription({ kind, wallet, text });
+  }
+
   /** Refuses a shortcut number that was already issued (the sequence must never repeat). */
   private async checkIssued(mode: InvoiceMode, rows: { number: string; party: InvoiceParty }[]) {
     const prefixed = rows.filter(r => r.party.prefix);
@@ -257,13 +279,17 @@ export class InvoiceService {
     const vendors = await this.store.listInvoiceParties("vendor");
     const linked = await this.links("vendor", vendors);
     // A remembered wallet goes to its vendor; new wallets go to "Paid to" (vendorId null = follow the page choice).
-    const fill = await this.lineDefault();
+    const fill = await this.lineFiller("vendor");
     const groups = groupByDate(rows, "", description.trim() || "Advertising Services", w => String(linked.get(w.trim())?.id ?? ""));
     const ids = groups.map(g => (g.key ? Number(g.key) : null));
     const numbers = numberRows(ids, partyPrefix(vendors, vendorId), await this.counters("to"), firstNumber);
     const days = groups.map(({ key: _k, ...g }, i) => ({
       ...g, number: numbers[i], vendorId: ids[i], linkedTo: ids[i], total: dayTotal(g), wallets: dayWallets(g),
-      payments: g.payments.map((p, j) => ({ ...p, description: j === 0 ? undefined : fill })),
+      // Line 1: the file's description when it has one, else Advertising Services.
+      description: g.payments[0]?.description?.trim() || g.description,
+      payments: g.payments.map((p, j): DayPayment => (j === 0
+        ? { wallet: p.wallet, amount: p.amount, ...(p.description?.trim() ? { from: "file" as const } : {}) }
+        : { wallet: p.wallet, amount: p.amount, ...fill(p.wallet, p.description) })),
     }));
     return { days, rows: rows.length, remembered: days.filter(d => d.linkedTo).length, warnings };
   }
@@ -283,7 +309,7 @@ export class InvoiceService {
     const clients = await this.store.listInvoiceParties("client");
     const linked = await this.links("client", clients);
     const keyOf = (w: string) => String(linked.get(w.trim())?.id ?? "");
-    const lineFill = await this.lineDefault();
+    const lineFill = await this.lineFiller("client");
     const { rows, warnings } = await this.sheet(async () => rowsToSales(await readTable(fileName, data), fill, fill.combine ?? false, keyOf));
     const ids = rows.map(r => (r.key ? Number(r.key) : null));
     const numbers = numberRows(ids, partyPrefix(clients, fill.clientId ?? null), await this.counters("from"), fill.firstNumber.trim() || "INV-0001");
@@ -305,7 +331,9 @@ export class InvoiceService {
       const i = out.length;
       out.push({
         number: numbers[i], date: r.date, description: r.description, amount: r.amount, walletId, clientId: ids[i], linkedTo: ids[i],
-        ...(r.lines ? { lines: r.lines.map((l, j) => ({ description: j === 0 ? r.description : lineFill, amount: l.amount, wallet: l.wallet })) } : {}),
+        ...(r.lines ? { lines: r.lines.map((l, j) => (j === 0
+          ? { description: r.description, amount: l.amount, wallet: l.wallet, ...(l.description?.trim() ? { from: "file" as const } : {}) }
+          : { amount: l.amount, wallet: l.wallet, ...lineFill(l.wallet, l.description) })) } : {}),
       });
     }
     if (addedWallets) warnings.unshift(`Saved ${addedWallets} new payment wallet${addedWallets === 1 ? "" : "s"} from the sheet.`);
@@ -395,7 +423,8 @@ export class InvoiceService {
       if (r.walletId && !wallet) throw new InvoiceError(`${n}: the selected payment wallet no longer exists`);
       const client = r.clientId ? clients.get(r.clientId) : fallback;
       if (!client) throw new InvoiceError(`${n}: the selected Bill To client no longer exists`);
-      return { ...r, client, description: texts[0], amount, lines, wallet: wallet ?? null };
+      const remembered = multi ? r.lines!.slice(1).map((l, j) => ({ wallet: l.wallet, text: texts[j + 1] })) : [];
+      return { ...r, client, description: texts[0], amount, lines, remembered, wallet: wallet ?? null };
     });
     await this.checkIssued("from", prepared.map(r => ({ number: r.number, party: r.client })));
     const batchId = this.batchId();
@@ -408,6 +437,7 @@ export class InvoiceService {
       }));
     }
     await this.remember("client", prepared.filter(r => r.wallet).map(r => ({ wallet: r.wallet!.address, party: r.client })));
+    await this.rememberDescriptions("client", prepared.flatMap(r => r.remembered));
     return { batchId, invoices: out };
   }
 
@@ -446,6 +476,7 @@ export class InvoiceService {
       }));
     }
     await this.remember("vendor", prepared.flatMap(d => d.payments.map(p => ({ wallet: p.wallet, party: d.vendor }))));
+    await this.rememberDescriptions("vendor", prepared.flatMap(d => d.payments.slice(1).map(p => ({ wallet: p.wallet, text: p.description }))));
     return { batchId, invoices: out };
   }
 

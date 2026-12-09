@@ -8,7 +8,11 @@ import JSZip from "jszip";
 import { cleanPrefix, incrementNumber, isIsoDate } from "../../shared/invoices";
 
 /** One payment row of an invoice sheet. */
-export interface SheetRow { date: string; wallet: string; amount: string }
+export interface SheetRow {
+  date: string; wallet: string; amount: string;
+  /** Only when the sheet has a Description column ("" = blank cell). */
+  description?: string;
+}
 
 /** Header text as compared: lower case, single spaces, no surrounding spaces. */
 const norm = (h: string) => h.replace(/\s+/gu, " ").trim().toLowerCase();
@@ -19,6 +23,8 @@ export const INVOICE_HEADERS = {
   amount: ["amount"],
   // In order of preference when a sheet has more than one of them.
   wallet: ["wallet address", "payment wallet", "address"],
+  // Optional: the line's description.
+  description: ["description"],
 } as const;
 /** Exact header names read from company / client lists. */
 export const PARTY_HEADERS = { name: ["company name"], address: ["address"], prefix: ["shortcut", "prefix"] } as const;
@@ -62,7 +68,10 @@ function readInvoiceRows(rows: string[][]): { rows: SheetRow[]; warnings: string
     const amount = parseAmount(get(r, "amount"));
     if (!date) { warnings.push(`Row ${line}: date "${get(r, "date")}" not recognised — skipped (use DD-MM-YYYY or YYYY-MM-DD)`); continue; }
     if (!amount) { warnings.push(`Row ${line}: amount "${get(r, "amount")}" is not a positive number — skipped`); continue; }
-    out.push({ date, amount, wallet: get(r, "wallet").slice(0, 200) });
+    out.push({
+      date, amount, wallet: get(r, "wallet").slice(0, 200),
+      ...(col.description === undefined ? {} : { description: get(r, "description").replace(/\s+/gu, " ").slice(0, 500) }),
+    });
   }
   if (!out.length) throw new SheetError(`No usable rows found.${warnings.length ? ` ${warnings[warnings.length - 1]}` : ""}`);
   if (out.length > 20_000) throw new SheetError("Too many rows (20,000 at most per upload)");
@@ -189,7 +198,7 @@ export interface VendorDay {
   number: string;
   date: string;
   description: string;
-  payments: { wallet: string; amount: string }[];
+  payments: { wallet: string; amount: string; description?: string }[];
 }
 
 /**
@@ -202,7 +211,7 @@ export function groupByDate(rows: SheetRow[], firstNumber = "", description = "A
     date: g.date,
     key: g.key,
     description,
-    payments: g.rows.map(r => ({ wallet: r.wallet, amount: r.amount })),
+    payments: g.rows.map(r => ({ wallet: r.wallet, amount: r.amount, ...(r.description === undefined ? {} : { description: r.description }) })),
   }));
 }
 
@@ -247,7 +256,7 @@ export async function readUpload(fileName: string, data: Buffer): Promise<{ rows
 export interface SalesSheetRow {
   number: string; date: string; description: string; amount: string; wallet: string; key: string;
   /** Each payment of a combined day (only when there are 2 or more). */
-  lines?: { amount: string; wallet: string }[];
+  lines?: { amount: string; wallet: string; description?: string }[];
 }
 
 export interface SalesFill {
@@ -269,14 +278,17 @@ export interface SalesFill {
  */
 export function rowsToSales(rows: string[][], fill: SalesFill, combine = false, keyOf: (wallet: string) => string = () => ""): { rows: SalesSheetRow[]; warnings: string[] } {
   const { rows: payments, warnings } = readInvoiceRows(rows);
-  let list: (SheetRow & { key: string; lines?: { amount: string; wallet: string }[] })[] = payments.map(r => ({ ...r, key: keyOf(r.wallet) }));
+  let list: (SheetRow & { key: string; lines?: { amount: string; wallet: string; description?: string }[] })[] = payments.map(r => ({ ...r, key: keyOf(r.wallet) }));
   if (combine) {
     list = groupRows(payments, keyOf).map(g => {
       const wallets = [...new Set(g.rows.map(r => r.wallet).filter(Boolean))];
       if (wallets.length > 1) warnings.push(`${g.date}: ${wallets.length} different wallets — the invoice shows the first (${wallets[0]})`);
       return {
         date: g.date, key: g.key, amount: g.rows.reduce((sum, r) => sum.plus(r.amount), new Decimal(0)).toFixed(), wallet: wallets[0] ?? "",
-        lines: g.rows.length > 1 ? g.rows.map(r => ({ amount: r.amount, wallet: r.wallet })) : undefined,
+        ...(g.rows[0].description === undefined ? {} : { description: g.rows[0].description }),
+        lines: g.rows.length > 1
+          ? g.rows.map(r => ({ amount: r.amount, wallet: r.wallet, ...(r.description === undefined ? {} : { description: r.description }) }))
+          : undefined,
       };
     });
   }
@@ -285,7 +297,7 @@ export function rowsToSales(rows: string[][], fill: SalesFill, combine = false, 
   const description = fill.description.trim() || "Advertising Services";
   return {
     rows: list.map((r, i) => ({
-      number: incrementNumber(first, i), date: r.date, description, amount: r.amount, wallet: r.wallet, key: r.key,
+      number: incrementNumber(first, i), date: r.date, description: r.description?.trim() || description, amount: r.amount, wallet: r.wallet, key: r.key,
       ...("lines" in r && r.lines ? { lines: r.lines } : {}),
     })),
     warnings,
