@@ -6,7 +6,7 @@ import { dayRecordDocx, fromInvoiceDocx } from "../src/server/invoices/docx";
 import { InvoiceError, InvoiceService } from "../src/server/invoices/service";
 import {
   dayTotal, dayWallets, groupByDate, parseAmount, parseDate, readCsv, readTable, readUpload, rowsToParties, rowsToPayments, rowsToSales,
-  samplePartiesXlsx, sampleSalesXlsx, sampleXlsx,
+  samplePartiesXlsx, sampleSalesXlsx, sampleXlsx, writeXlsx,
 } from "../src/server/invoices/sheet";
 import { MemoryStore } from "../src/server/store/memory";
 
@@ -358,4 +358,24 @@ test("removing an uploaded list deletes only its profiles (keeping one Bill To)"
   const c = await inv.importParties("client", "c.csv", b64("Company Name\n7searchppc\nNew Client\n"));
   assert.deepEqual(await inv.removeParties("client", c.ids), { removed: 1, kept: 1 });
   assert.equal((await inv.setup()).parties.client.length, 1);
+});
+
+test("exchange export headers: Date(UTC), Amount (not Converstion Amt), Address", async () => {
+  const head = "Date(UTC),Coin,Network,Amount,High Rate,Low Rate,Avg Rate,Converstion Amt,Address";
+  const csv = `${head}\n2026-12-01 08:15:22,USDT,TRC20,100,1.01,0.99,1,99.5,TXwalletA\n2026-12-01 19:02:10,USDT,TRC20,50,1,1,1,49.9,TXwalletA\n02-12-2026 03:00,USDT,TRC20,30,1,1,1,29.9,TXwalletB\n`;
+  const { rows, warnings } = rowsToPayments(readCsv(csv));
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(rows, [
+    { date: "2026-12-01", amount: "100", wallet: "TXwalletA" },
+    { date: "2026-12-01", amount: "50", wallet: "TXwalletA" },
+    { date: "2026-12-02", amount: "30", wallet: "TXwalletB" },
+  ]);
+  // Same sheet as .xlsx, through both upload paths.
+  const xlsx = await writeXlsx("Sheet1", readCsv(csv), [20, 8, 8, 10, 8, 8, 8, 14, 40], [3]);
+  assert.equal((await readUpload("export.xlsx", xlsx)).rows.length, 3);
+  assert.deepEqual(rowsToSales(await readTable("export.xlsx", xlsx), fill, true).rows.map(r => [r.date, r.amount]), [["2026-12-01", "150"], ["2026-12-02", "30"]]);
+  // "Date (UTC)" with a space, any case; "Wallet Address" is preferred over a plain "Address".
+  const both = rowsToPayments(readCsv("address,DATE (utc),amount,Wallet Address\nignored,01-12-2026,5,WalletCol\n")).rows;
+  assert.deepEqual(both, [{ date: "2026-12-01", amount: "5", wallet: "WalletCol" }]);
+  assert.throws(() => rowsToPayments(readCsv("When,Amount\n1,2")), /"Date" or "Date\(UTC\)" or "Date \(UTC\)"/u);
 });

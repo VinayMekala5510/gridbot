@@ -518,7 +518,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
       <Card title="Upload invoices" icon="⇪">
         <p className="muted small">
           Excel (.xlsx) or CSV. Only these header columns are read — every other column is ignored:{" "}
-          <b>Date</b>, <b>Amount</b>, <b>Wallet Address</b> (or <b>Payment Wallet</b>). A wallet used before is billed to the
+          <b>Date</b> (or <b>Date(UTC)</b>), <b>Amount</b>, <b>Wallet Address</b> (or <b>Payment Wallet</b> / <b>Address</b>). A wallet used before is billed to the
           same client again and continues that client&rsquo;s numbers (e.g. IDMG-003 after IDMG-002); a new wallet goes to the{" "}
           <b>Bill To</b> selected above ({defaultClient?.name ?? "—"}). The description is{" "}
           &ldquo;{rows[0]?.description || "Advertising Services"}&rdquo;.
@@ -813,7 +813,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
           <button type="button" className="link-btn" onClick={() => download("/api/invoices/sample.xlsx")}>Download sample</button>
         </div>
         <span className="muted small">
-          Columns read: <b>Date</b>, <b>Amount</b>, <b>Wallet Address</b>. A wallet used before goes to the same vendor again and
+          Columns read: <b>Date</b> (or <b>Date(UTC)</b>), <b>Amount</b>, <b>Wallet Address</b> (or <b>Address</b>). A wallet used before goes to the same vendor again and
           continues that vendor&rsquo;s numbers; new wallets go to <b>Paid to</b>. One voucher per vendor per date.
         </span>
       </Card>

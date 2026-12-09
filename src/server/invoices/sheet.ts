@@ -1,6 +1,6 @@
 // Spreadsheet uploads for Invoices (.xlsx, .csv or text pasted from Excel). Columns are picked ONLY by
 // their exact header text (case and extra spaces ignored); every other column in the file is ignored.
-// - Invoice data (SALES and VENDOR): Date, Amount, and Wallet Address (or Payment Wallet).
+// - Invoice data (SALES and VENDOR): Date (or Date(UTC)), Amount, and Wallet Address (or Payment Wallet / Address).
 // - Company / client lists: Company Name, Address, and Shortcut (or Prefix) for document numbers.
 // Also writes the sample .xlsx files.
 import Decimal from "decimal.js";
@@ -14,7 +14,12 @@ export interface SheetRow { date: string; wallet: string; amount: string }
 const norm = (h: string) => h.replace(/\s+/gu, " ").trim().toLowerCase();
 
 /** Exact header names read from invoice sheets. */
-export const INVOICE_HEADERS = { date: ["date"], amount: ["amount"], wallet: ["wallet address", "payment wallet"] } as const;
+export const INVOICE_HEADERS = {
+  date: ["date", "date(utc)", "date (utc)"],
+  amount: ["amount"],
+  // In order of preference when a sheet has more than one of them.
+  wallet: ["wallet address", "payment wallet", "address"],
+} as const;
 /** Exact header names read from company / client lists. */
 export const PARTY_HEADERS = { name: ["company name"], address: ["address"], prefix: ["shortcut", "prefix"] } as const;
 
@@ -27,12 +32,15 @@ function exactColumns<W extends Record<string, readonly string[]>>(row: string[]
   const head = (row ?? []).map(norm);
   const out: Partial<Record<K, number>> = {};
   for (const k of Object.keys(wanted) as K[]) {
-    const i = head.findIndex(h => wanted[k].includes(h));
-    if (i >= 0) out[k] = i;
+    // The first name in the list that the header row has wins (e.g. "Wallet Address" before "Address").
+    for (const name of wanted[k]) {
+      const i = head.indexOf(name);
+      if (i >= 0) { out[k] = i; break; }
+    }
   }
   const missing = required.filter(k => out[k] === undefined);
   if (missing.length) {
-    const names = missing.map(k => wanted[k].map(n => `"${n.replace(/\b\w/gu, c => c.toUpperCase())}"`).join(" or ")).join(", ");
+    const names = missing.map(k => wanted[k].map(n => `"${n.replace(/\b\w/gu, c => c.toUpperCase()).replace(/Utc/gu, "UTC")}"`).join(" or ")).join(", ");
     const seen = (row ?? []).map(c => c.trim()).filter(Boolean).slice(0, 12).join(", ");
     throw new SheetError(`The first row must be a header with ${names}.${seen ? ` Found: ${seen}.` : ""}`);
   }
@@ -46,7 +54,7 @@ function readInvoiceRows(rows: string[][]): { rows: SheetRow[]; warnings: string
   const get = (r: string[], k: keyof typeof INVOICE_HEADERS) => (col[k] === undefined ? "" : (r[col[k]!] ?? "").trim());
   const out: SheetRow[] = [];
   const warnings: string[] = [];
-  if (col.wallet === undefined) warnings.push('No "Wallet Address" / "Payment Wallet" column — the wallet selected on the page is used.');
+  if (col.wallet === undefined) warnings.push('No "Wallet Address" / "Payment Wallet" / "Address" column — the wallet selected on the page is used.');
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
     const line = i + 1;
