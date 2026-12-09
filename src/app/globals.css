@@ -577,7 +577,13 @@ tr.has-lines > td { border-bottom: none; }
 .line-from.file { color: var(--accent, #2563eb); }
 .line-from.wallet { color: #0f766e; }
 
-/* Document layout picker (Our Company profile) */
-.layout-pick { display: flex; flex-direction: column; gap: 6px; }
-.layout-pick select { max-width: 280px; }
+/* Document Model picker (Our Company) and its drawing */
+.model-picker { display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
+.model-picker select { min-width: 150px; }
 .layout-samples { gap: 12px; }
+.layout-thumb { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; align-items: start; }
+.layout-thumb svg { grid-row: span 2; display: block; border-radius: 4px; box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+.layout-thumb figcaption { display: flex; align-items: baseline; gap: 6px; font-size: 12px; color: var(--muted); }
+.layout-font { font-size: 20px; color: var(--text, inherit); }
+.layout-parts { margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.5; color: var(--muted); max-width: 230px; }
+.layout-parts li::before { content: "• "; }

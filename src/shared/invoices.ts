@@ -76,6 +76,18 @@ export const DOC_LAYOUTS: { id: DocLayout; name: string; hint: string }[] = [
   }),
 ];
 
+/**
+ * A Document Model written in a sheet → its id: "Classic"; "Model 5", "model5", "Model 05", "5", "05" → m05 (1–50).
+ * Case, spaces, "-", "_" and "." are ignored. null = not a model.
+ */
+export function parseDocLayout(text: string): DocLayout | null {
+  const t = text.toLowerCase().replace(/[\s._-]+/gu, "");
+  if (t === "classic") return "classic";
+  const m = /^(?:model)?0*(\d{1,2})$/u.exec(t);
+  const n = m ? Number(m[1]) : 0;
+  return n >= 1 && n <= MODEL_COUNT ? (`m${String(n).padStart(2, "0")}` as DocLayout) : null;
+}
+
 export const isDocLayout = (v: unknown): v is DocLayout => typeof v === "string" && (v === "classic" || layoutSpec(v as DocLayout) !== null);
 
 export interface InvoiceWallet {

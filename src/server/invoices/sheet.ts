@@ -1,11 +1,13 @@
 // Spreadsheet uploads for Invoices (.xlsx, .csv or text pasted from Excel). Columns are picked ONLY by
 // their exact header text (case and extra spaces ignored); every other column in the file is ignored.
 // - Invoice data (SALES and VENDOR): Date (or Date(UTC)), Amount, and Wallet Address (or Payment Wallet / Address).
-// - Company / client lists: Company Name, Address, and Shortcut (or Prefix) for document numbers.
+// - Company / client lists: Company Name, Address, and Shortcut (or Prefix) for document numbers; Our Company
+//   lists may also have Document Model (or Document Models).
 // Also writes the sample .xlsx files.
 import Decimal from "decimal.js";
 import JSZip from "jszip";
-import { cleanPrefix, incrementNumber, isIsoDate } from "../../shared/invoices";
+import { cleanPrefix, incrementNumber, isIsoDate, parseDocLayout } from "../../shared/invoices";
+import type { DocLayout } from "../../shared/invoices";
 
 /** One payment row of an invoice sheet. */
 export interface SheetRow {
@@ -27,7 +29,11 @@ export const INVOICE_HEADERS = {
   description: ["description"],
 } as const;
 /** Exact header names read from company / client lists. */
-export const PARTY_HEADERS = { name: ["company name"], address: ["address"], prefix: ["shortcut", "prefix"] } as const;
+export const PARTY_HEADERS = {
+  name: ["company name"], address: ["address"], prefix: ["shortcut", "prefix"],
+  // Optional, Our Company lists only: Classic or Model 01–50.
+  model: ["document model", "document models"],
+} as const;
 
 /**
  * Finds each wanted column by exact header in the first row. Throws when a required one is missing,
@@ -328,7 +334,11 @@ export function rowsToDescriptions(rows: string[][]): { texts: string[]; warning
   return { texts, warnings };
 }
 
-export interface PartySheetRow { name: string; address: string; prefix: string }
+export interface PartySheetRow {
+  name: string; address: string; prefix: string;
+  /** From the Document Model column; missing = blank cell, no column, or not a model (warned). */
+  layout?: DocLayout;
+}
 
 /** Company / client list → profiles. Only the "Company Name", "Address" and "Shortcut" / "Prefix" columns are read. */
 export function rowsToParties(rows: string[][]): { rows: PartySheetRow[]; warnings: string[] } {
@@ -343,7 +353,10 @@ export function rowsToParties(rows: string[][]): { rows: PartySheetRow[]; warnin
     const raw = get(rows[i], "prefix");
     const prefix = cleanPrefix(raw);
     if (raw && prefix !== raw.trim().toUpperCase()) warnings.push(`Row ${i + 1}: shortcut "${raw}" saved as "${prefix}" (letters and digits only, 12 at most)`);
-    out.push({ name: name.slice(0, 200), address: get(rows[i], "address").slice(0, 500), prefix });
+    const modelText = get(rows[i], "model");
+    const layout = modelText ? parseDocLayout(modelText) : null;
+    if (modelText && !layout) warnings.push(`Row ${i + 1}: Document Model "${modelText}" is not Classic or Model 1–50 — not changed`);
+    out.push({ name: name.slice(0, 200), address: get(rows[i], "address").slice(0, 500), prefix, ...(layout ? { layout } : {}) });
   }
   if (!out.length) throw new SheetError("No company names found under the \"Company Name\" header");
   if (out.length > 1000) throw new SheetError("Too many rows (1,000 at most per import)");

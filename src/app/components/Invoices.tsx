@@ -1,10 +1,11 @@
 "use client";
+import { LayoutThumb } from "./LayoutThumb";
 import { useCallback, useEffect, useState } from "react";
 import {
   addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, DOC_LAYOUTS, displayDate, isIsoDate, money, numberRows,
 } from "@/shared/invoices";
 import type {
-  DayPayment, FromRow, InvoiceDescription, InvoiceLine, LineSource, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet,
+  DayPayment, DocLayout, FromRow, InvoiceDescription, InvoiceLine, LineSource, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet,
 } from "@/shared/invoices";
 import { api, timeAgo } from "../lib/client";
 import { Card, Field } from "./ui";
@@ -203,8 +204,9 @@ function BulkImport({ kind, reload, notify, onDone, onImported }: {
     <div className="party-edit">
       <p className="muted small">
         Only these header columns are read — every other column is ignored: <b>Company Name</b>, <b>Address</b> and{" "}
-        <b>Shortcut</b> (or <b>Prefix</b>, e.g. IDMG → IDMG-001, IDMG-002…). A name that is already saved gets its address
-        and shortcut updated (blank cells keep the saved value); new names are added.
+        <b>Shortcut</b> (or <b>Prefix</b>, e.g. IDMG → IDMG-001, IDMG-002…){kind === "sender" && <>, and optionally <b>Document Model</b> (or{" "}
+        <b>Document Models</b>: Classic, Model 5, model5, 05 or 5)</>}. A name that is already saved gets its address{kind === "sender" ? ", model" : ""} and
+        shortcut updated (blank cells keep the saved value); new names are added.
       </p>
       <div className="inline wrap">
         <label className="btn secondary file-btn">
@@ -230,11 +232,40 @@ function BulkImport({ kind, reload, notify, onDone, onImported }: {
   );
 }
 
-function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal = false }: {
+/** Colours of the layout drawings: SALES orange, VENDOR teal (as on the documents). */
+const THUMB_COLORS = { from: { accent: "#F97316", soft: "#FFF7ED" }, to: { accent: "#0F766E", soft: "#F0FDFA" } } as const;
+
+/** Document model of an Our Company profile: dropdown, drawing of the selected model, sample downloads. */
+function ModelPicker({ value, onPick, mode, senderId, disabled }: {
+  value: DocLayout; onPick: (layout: DocLayout) => void; mode: InvoiceMode; senderId?: number; disabled?: boolean;
+}) {
+  return (
+    <div className="model-picker">
+      <div className="stack">
+        <select value={value} disabled={disabled} onChange={e => onPick(e.target.value as DocLayout)} aria-label="Document Model">
+          {DOC_LAYOUTS.map(l => <option key={l.id} value={l.id}>{l.id === "classic" ? "Classic" : l.name}</option>)}
+        </select>
+        <span className="inline layout-samples">
+          {(["from", "to"] as const).map(m => (
+            <button key={m} type="button" className="link-btn"
+              onClick={() => download(`/api/invoices/layout-preview?mode=${m}&layout=${value}${senderId ? `&senderId=${senderId}` : ""}`)}>
+              Sample {m === "from" ? "invoice" : "voucher"}
+            </button>
+          ))}
+        </span>
+      </div>
+      <LayoutThumb layout={value} {...THUMB_COLORS[mode]} />
+    </div>
+  );
+}
+
+function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal = false, mode = "from" }: {
   kind: InvoicePartyKind; parties: InvoiceParty[]; value: number | null;
   onChange: (id: number) => void; reload: () => Promise<void>; notify: Notify;
   /** Dropdown + Edit only (no Add, no bulk import). */
   minimal?: boolean;
+  /** Tab this picker is on (colours of the model drawing). */
+  mode?: InvoiceMode;
 }) {
   const [edit, setEdit] = useState<Partial<InvoiceParty> | null>(null);
   const [bulk, setBulk] = useState(false);
@@ -267,6 +298,23 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
       onChange(saved.id);
       setEdit(null);
       notify("ok", `${text.title} saved.`);
+    } catch (err) {
+      notify("error", (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Main-screen Document Model: saves the selected company's model straight away. */
+  async function setModel(layout: DocLayout) {
+    if (!current || layout === current.layout) return;
+    setBusy(true);
+    try {
+      await api<InvoiceParty>("/api/invoices/parties", "POST", {
+        id: current.id, kind, name: current.name, address: current.address, contact: current.contact, logo: current.logo ?? null, layout,
+      });
+      await reload();
+      notify("ok", `${current.name} now uses ${layout === "classic" ? "Classic" : DOC_LAYOUTS.find(l => l.id === layout)?.name} for its documents.`);
     } catch (err) {
       notify("error", (err as Error).message);
     } finally {
@@ -330,9 +378,13 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
             <strong>{current.name}</strong>
             {current.address && <div>{current.address}</div>}
             {current.contact && <div>{current.contact}</div>}
-            {kind === "sender" && <div className="muted small">Layout: {DOC_LAYOUTS.find(l => l.id === current.layout)?.name ?? "Classic"}</div>}
           </div>
         </div>
+      )}
+      {kind === "sender" && current && !edit && !bulk && (
+        <Field label="Document Model (every invoice and voucher this company issues)">
+          <ModelPicker value={current.layout ?? "classic"} onPick={l => void setModel(l)} mode={mode} senderId={current.id} disabled={busy} />
+        </Field>
       )}
       {edit && (
         <div className="party-edit">
@@ -345,21 +397,8 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
             </Field>
           )}
           {kind === "sender" && (
-            <Field label="Document layout (every invoice and voucher this company issues)">
-              <div className="layout-pick">
-                <select value={edit.layout ?? "classic"} onChange={e => setEdit({ ...edit, layout: e.target.value as InvoiceParty["layout"] })} aria-label="Document layout">
-                  {DOC_LAYOUTS.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
-                </select>
-                <span className="muted small">{DOC_LAYOUTS.find(l => l.id === (edit.layout ?? "classic"))?.hint}</span>
-                <span className="inline layout-samples">
-                  {(["from", "to"] as const).map(mode => (
-                    <button key={mode} type="button" className="link-btn"
-                      onClick={() => download(`/api/invoices/layout-preview?mode=${mode}&layout=${edit.layout ?? "classic"}${edit.id ? `&senderId=${edit.id}` : ""}`)}>
-                      Sample {mode === "from" ? "invoice" : "voucher"}
-                    </button>
-                  ))}
-                </span>
-              </div>
+            <Field label="Document Model (every invoice and voucher this company issues)">
+              <ModelPicker value={edit.layout ?? "classic"} onPick={l => setEdit({ ...edit, layout: l })} mode={mode} senderId={edit.id} />
             </Field>
           )}
           <Field label="Logo (PNG or JPEG, up to 1 MB)">
@@ -1046,7 +1085,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   return (
     <div className="vendor-flow">
       <Card title="Our Company" icon="①">
-        <PartyPicker kind="sender" parties={senders} value={companyId} onChange={setCompanyId} reload={reload} notify={notify} minimal />
+        <PartyPicker kind="sender" parties={senders} value={companyId} onChange={setCompanyId} reload={reload} notify={notify} minimal mode="to" />
       </Card>
 
       <Card title="Vendors (Paid To)" icon="②">

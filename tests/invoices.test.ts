@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import JSZip from "jszip";
 import {
-  addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, nextCounters, numberRows, prefixNumber,
+  addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, nextCounters, numberRows, parseDocLayout, prefixNumber,
 } from "../src/shared/invoices";
 import { dayRecordDocx, fromInvoiceDocx } from "../src/server/invoices/docx";
 import { InvoiceError, InvoiceService } from "../src/server/invoices/service";
@@ -614,4 +614,31 @@ test("wallet → Our Company is remembered per mode; the next upload issues from
   await inv.deleteParty(second.id);
   await assert.rejects(inv.generateFrom({ senderId: main.id, clientId: setup.parties.client[0].id, rows: s2.rows }), /Our Company no longer exists/u);
   assert.deepEqual((await inv.parseSales("s.csv", b64("Date,Amount,Wallet Address\n03-12-2026,10,W1\n"), fill)).rows.map(r => r.senderId), [null]);
+});
+
+test("Our Company list: optional Document Model(s) column sets each company's model", async () => {
+  for (const [text, id] of [["Classic", "classic"], ["classic", "classic"], ["Model 1", "m01"], ["model1", "m01"], ["MODEL 05", "m05"], ["model-23", "m23"],
+    ["5", "m05"], ["05", "m05"], [" Model  50 ", "m50"], ["model 0", null], ["Model 51", null], ["Modern", null], ["m5", null]] as const) {
+    assert.equal(parseDocLayout(text), id, text);
+  }
+  const inv = new InvoiceService(new MemoryStore());
+  const before = (await inv.setup()).parties.sender[0];
+  const sheet = `Company Name,Address,Document Models\n${before.name},,model2\nVinay Co,1 Road,Model 1\nPrakash Co,2 Road,\nOdd Co,3 Road,Model 99\n`;
+  const r = await inv.importParties("sender", "c.csv", b64(sheet));
+  assert.deepEqual([r.added, r.updated, r.unchanged], [3, 1, 0]);
+  assert.ok(r.warnings.some(w => /Row 5: Document Model "Model 99"/u.test(w)));
+  const layoutOf = async (name: string) => (await inv.setup()).parties.sender.find(p => p.name === name)?.layout;
+  assert.equal(await layoutOf(before.name), "m02");
+  assert.equal(await layoutOf("Vinay Co"), "m01");
+  assert.equal(await layoutOf("Prakash Co"), "classic");
+  assert.equal(await layoutOf("Odd Co"), "classic");
+  // "Document Model" header too; a blank cell keeps the saved model.
+  const again = await inv.importParties("sender", "c.csv", b64("Company Name,Document Model\nVinay Co,\nPrakash Co,MODEL 7\n"));
+  assert.deepEqual([again.updated, again.unchanged], [1, 1]);
+  assert.equal(await layoutOf("Vinay Co"), "m01");
+  assert.equal(await layoutOf("Prakash Co"), "m07");
+  // Vendor and client lists ignore the column (their documents use the issuing company's model).
+  const vendors = await inv.importParties("vendor", "v.csv", b64("Company Name,Document Model\nVendor X,Model 3\n"));
+  assert.ok(vendors.warnings.some(w => /only for Our Company/u.test(w)));
+  assert.equal((await inv.setup()).parties.vendor.find(v => v.name === "Vendor X")?.layout ?? "classic", "classic");
 });

@@ -366,6 +366,11 @@ export class InvoiceService {
     const data = Buffer.from(base64, "base64");
     if (!data.length) throw new InvoiceError("Nothing to import");
     const { rows, warnings } = await this.sheet(async () => rowsToParties(await readTable(fileName, data)));
+    // The Document Model column belongs to Our Company profiles (the issuer's design); other lists ignore it.
+    if (kind !== "sender" && rows.some(r => r.layout)) {
+      warnings.push("Document Model is read only for Our Company lists — ignored here");
+      for (const r of rows) delete r.layout;
+    }
     const saved = await this.store.listInvoiceParties(kind);
     let added = 0, updated = 0, unchanged = 0;
     const ids = new Set<number>();
@@ -380,12 +385,13 @@ export class InvoiceService {
       if (old) {
         const address = r.address || old.address;
         ids.add(old.id);
-        if (address === old.address && prefix === old.prefix) { unchanged++; continue; }
-        const p = await this.store.saveInvoiceParty({ id: old.id, kind, name: old.name, address, contact: old.contact, prefix });
+        const layout = r.layout ?? old.layout;
+        if (address === old.address && prefix === old.prefix && layout === old.layout) { unchanged++; continue; }
+        const p = await this.store.saveInvoiceParty({ id: old.id, kind, name: old.name, address, contact: old.contact, prefix, layout: r.layout });
         saved[saved.indexOf(old)] = p;
         updated++;
       } else {
-        const p = await this.store.saveInvoiceParty({ kind, name: r.name, address: r.address, contact: "", logo: null, prefix });
+        const p = await this.store.saveInvoiceParty({ kind, name: r.name, address: r.address, contact: "", logo: null, prefix, layout: r.layout });
         saved.push(p);
         ids.add(p.id);
         added++;
