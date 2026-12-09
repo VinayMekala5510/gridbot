@@ -160,7 +160,8 @@ export interface FromInvoice {
   client: InvoiceParty;
   number: string;
   date: string;
-  description: string;
+  /** One or more lines; the total is `amount`. */
+  lines: { description: string; amount: string }[];
   amount: string;
   wallet: { label: string; address: string } | null;
 }
@@ -175,10 +176,10 @@ export async function fromInvoiceDocx(inv: FromInvoice): Promise<Buffer> {
       cell([head("DESCRIPTION", AlignmentType.LEFT)], w[0], { fill: t.accent, borders: allBorders(t.accent) }),
       cell([head("AMOUNT (USD)", AlignmentType.RIGHT)], w[1], { fill: t.accent, borders: allBorders(t.accent) }),
     ] }),
-    new TableRow({ height: { value: 600, rule: "atLeast" }, children: [
-      cell([para([run(inv.description, t)], { after: 0 })], w[0], { borders: allBorders("D1D5DB"), valign: VerticalAlignTable.CENTER }),
-      cell([para([run(money(inv.amount), t)], { align: AlignmentType.RIGHT, after: 0 })], w[1], { borders: allBorders("D1D5DB"), valign: VerticalAlignTable.CENTER }),
-    ] }),
+    ...inv.lines.map(l => new TableRow({ height: { value: inv.lines.length > 1 ? 420 : 600, rule: "atLeast" }, children: [
+      cell([para([run(l.description, t)], { after: 0 })], w[0], { borders: allBorders("D1D5DB"), valign: VerticalAlignTable.CENTER }),
+      cell([para([run(money(l.amount), t)], { align: AlignmentType.RIGHT, after: 0 })], w[1], { borders: allBorders("D1D5DB"), valign: VerticalAlignTable.CENTER }),
+    ] })),
     new TableRow({ children: [
       cell([para([run("TOTAL", t, { bold: true, size: 22 })], { align: AlignmentType.RIGHT, after: 0 })], w[0], { fill: t.soft, borders: allBorders("D1D5DB") }),
       cell([para([run(`USD ${money(inv.amount)}`, t, { bold: true, size: 22, color: t.accent })], { align: AlignmentType.RIGHT, after: 0 })], w[1], { fill: t.soft, borders: allBorders("D1D5DB") }),
@@ -215,7 +216,8 @@ export interface DayDocument {
   number: string;
   date: string;
   description: string;
-  payments: { wallet: string; amount: string }[];
+  /** `description` = that line's text (line 1 uses the voucher's description). */
+  payments: { wallet: string; amount: string; description?: string }[];
   total: string;
   wallets: string[];
 }
@@ -235,7 +237,7 @@ export async function dayRecordDocx(rec: DayDocument): Promise<Buffer> {
     ] }),
     ...rec.payments.map((p, i) => new TableRow({ children: [
       cell([para([run(String(i + 1), t, { size: 18 })], { align: AlignmentType.CENTER, after: 0 })], w[0], body(i)),
-      cell([para([run(rec.description || "Payment", t, { size: 20 })], { after: 0 })], w[1], body(i)),
+      cell([para([run((i === 0 ? rec.description : p.description) || rec.description || "Payment", t, { size: 20 })], { after: 0 })], w[1], body(i)),
       cell([para([run(money(p.amount), t, { size: 20 })], { align: AlignmentType.RIGHT, after: 0 })], w[2], body(i)),
     ] })),
     new TableRow({ children: [

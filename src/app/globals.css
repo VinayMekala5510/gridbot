@@ -559,3 +559,14 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .inline.nowrap { flex-wrap: nowrap; }
 .btn.danger-text { color: var(--danger-text); }
 .btn.danger-text:hover:not(:disabled) { background: rgba(255, 46, 67, .12); }
+
+/* Invoice lines (several payments on one date) */
+.lines-row > td { padding-top: 0; border-top: none; }
+tr.has-lines > td { border-bottom: none; }
+.lines-table { width: 100%; border-collapse: collapse; background: var(--surface-2, rgba(127, 127, 127, .06)); border-radius: 8px; font-size: .92em; }
+.lines-table th, .lines-table td { padding: 4px 8px; }
+.lines-table tfoot td { font-weight: 600; }
+.lines-table select, .lines-table input { min-width: 220px; }
+.lines-table tr.needs-pick select { border-color: var(--warn, #d97706); box-shadow: 0 0 0 1px var(--warn, #d97706); }
+.lines-note { font-size: .9em; color: var(--muted, #6b7280); white-space: nowrap; }
+.lines-note.need { color: var(--warn, #d97706); font-weight: 600; }

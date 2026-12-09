@@ -50,12 +50,32 @@ export interface InvoiceHistoryRow {
   createdAt: number;
 }
 
-/** One row of the FROM form = one invoice with one line. */
+/** Description of line 1 on every invoice / voucher. */
+export const DEFAULT_DESCRIPTION = "Advertising Services";
+
+/** A saved description (from the uploaded Descriptions list), offered for lines 2+. */
+export interface InvoiceDescription {
+  id: number;
+  text: string;
+}
+
+/** One line of a SALES invoice with several payments on its date. */
+export interface InvoiceLine {
+  description: string;
+  amount: string;
+  wallet?: string;
+}
+
+/**
+ * One row of the FROM form = one invoice. Usually one line (description + amount); with `lines` (2 or more)
+ * the invoice has one line per payment: line 1 uses `description`, lines 2+ their own description.
+ */
 export interface FromRow {
   number: string;
   date: string;
   description: string;
   amount: string;
+  lines?: InvoiceLine[];
   walletId: number | null;
   /** Bill To for this row; null/missing = the Bill To chosen at the top of the page. */
   clientId?: number | null;
@@ -67,6 +87,8 @@ export interface FromRow {
 export interface DayPayment {
   wallet: string;
   amount: string;
+  /** Line description for lines 2+ (line 1 uses the voucher's description). */
+  description?: string;
 }
 
 /** One VENDOR voucher: every payment to one vendor on one date, summed. */
@@ -81,11 +103,18 @@ export interface DayRecord {
   linkedTo?: number | null;
 }
 
+/** Descriptions of each line: line 1 = the document's description (default Advertising Services), lines 2+ their own. */
+export function lineDescriptions(first: string, rest: (string | undefined)[]): string[] {
+  return [first.trim() || DEFAULT_DESCRIPTION, ...rest.map(d => (d ?? "").trim())];
+}
+
 export interface InvoiceSetup {
   parties: Record<InvoicePartyKind, InvoiceParty[]>;
   wallets: InvoiceWallet[];
   /** Next counter per shortcut, from the documents already generated (SALES = from, VENDOR = to). */
   counters: Record<InvoiceMode, Record<string, number>>;
+  /** Uploaded descriptions for lines 2+, in upload order. */
+  descriptions: InvoiceDescription[];
 }
 
 /** A saved Wallet Address → client (SALES) or vendor (VENDOR) link. */

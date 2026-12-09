@@ -1,10 +1,10 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import {
-  addDays, addMonths, cleanPrefix, displayDate, isIsoDate, money, numberRows,
+  addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, displayDate, isIsoDate, money, numberRows,
 } from "@/shared/invoices";
 import type {
-  DayPayment, FromRow, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet,
+  DayPayment, FromRow, InvoiceDescription, InvoiceLine, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet,
 } from "@/shared/invoices";
 import { api, timeAgo } from "../lib/client";
 import { Card, Field } from "./ui";
@@ -471,7 +471,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   }
 
   const next = (r: FromRow): FromRow => {
-    const { linkedTo: _l, ...rest } = r;
+    const { linkedTo: _l, lines: _x, ...rest } = r;
     return { ...rest, date: isIsoDate(r.date) ? (step === "day" ? addDays(r.date, 1) : addMonths(r.date, 1)) : r.date };
   };
 
@@ -484,6 +484,14 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   }
 
   const set = (i: number, patch: Partial<FromRow>) => setRows(rs => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  /** Line 1 is the invoice's description; lines 2+ keep their own. */
+  const setLine = (i: number, line: number, text: string) => setRows(rs => rs.map((r, j) => (j !== i ? r : {
+    ...r,
+    description: line === 0 ? text : r.description,
+    lines: r.lines?.map((l, k) => (k === line ? { ...l, description: text } : l)),
+  })));
+  const salesLines = (r: FromRow): InvoiceLine[] => (r.lines ?? []).map((l, k) => (k === 0 ? { ...l, description: r.description } : l));
+  const missing = missingLines(rows.filter(r => (r.lines?.length ?? 0) > 1).map(salesLines));
   const setClient = (i: number, id: number | null) => setRows(rs => renumber(rs.map((r, j) => (j === i ? { ...r, clientId: id } : r))));
   const changeBillTo = (id: number) => { setClientId(id); setRows(rs => renumber(rs, id)); };
   const changeFirst = (v: string) => { setFirstNumber(v); setRows(rs => renumber(rs, clientId, v)); };
@@ -504,6 +512,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   }
 
   const total = sum(rows.map(r => r.amount));
+  const descriptions = setup.descriptions;
   const defaultClient = clients.find(c => c.id === clientId) ?? null;
 
   return (
@@ -520,12 +529,12 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
           Excel (.xlsx) or CSV. Only these header columns are read — every other column is ignored:{" "}
           <b>Date</b> (or <b>Date(UTC)</b>), <b>Amount</b>, <b>Wallet Address</b> (or <b>Payment Wallet</b> / <b>Address</b>). A wallet used before is billed to the
           same client again and continues that client&rsquo;s numbers (e.g. IDMG-003 after IDMG-002); a new wallet goes to the{" "}
-          <b>Bill To</b> selected above ({defaultClient?.name ?? "—"}). The description is{" "}
-          &ldquo;{rows[0]?.description || "Advertising Services"}&rdquo;.
+          <b>Bill To</b> selected above ({defaultClient?.name ?? "—"}). Line 1 is &ldquo;{DEFAULT_DESCRIPTION}&rdquo;; with several
+          payments on a date, each payment is its own line and you pick lines 2+ from <b>Descriptions</b>.
         </p>
         <label className="check-row">
           <input type="checkbox" checked={combine} onChange={e => setCombine(e.target.checked)} />
-          <span>Add up payments on the same date — <b>one invoice per day</b></span>
+          <span>Payments on the same date — <b>one invoice per day</b> (one line per payment)</span>
         </label>
         <div className="inline wrap">
           <label className="btn secondary file-btn">
@@ -543,7 +552,9 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
           </ul>
         )}
       </Card>
+      <DescriptionsCard descriptions={descriptions} reload={reload} notify={notify} />
       <Card title={`Invoices (${rows.length})`} icon="▤" className="wide">
+        <DescriptionOptions descriptions={descriptions} />
         <div className="inline invoice-tools">
           <span className="field-label">New rows add</span>
           <StepToggle step={step} setStep={setStep} />
@@ -556,8 +567,11 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
               <tr><th>#</th><th>Bill To</th><th>Invoice Number</th><th>Date</th><th>Description</th><th>Amount (USD)</th><th>Payment Wallet</th><th /></tr>
             </thead>
             <tbody>
-              {rows.map((r, i) => (
-                <tr key={i}>
+              {rows.map((r, i) => {
+                const multi = (r.lines?.length ?? 0) > 1;
+                const need = multi ? missingLines([salesLines(r)]) : 0;
+                return [
+                <tr key={i} className={multi ? "has-lines" : undefined}>
                   <td className="muted">{i + 1}</td>
                   <td>
                     <div className="party-cell">
@@ -570,8 +584,16 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
                   </td>
                   <td><input value={r.number} onChange={e => set(i, { number: e.target.value })} maxLength={80} /></td>
                   <td><input type="date" value={r.date} onChange={e => set(i, { date: e.target.value })} /></td>
-                  <td><input className="wide-input" value={r.description} onChange={e => set(i, { description: e.target.value })} maxLength={500} /></td>
-                  <td><input inputMode="decimal" value={r.amount} placeholder="0.00" onChange={e => set(i, { amount: e.target.value })} maxLength={40} /></td>
+                  <td>
+                    {multi
+                      ? <span className={need ? "lines-note need" : "lines-note"}>{r.lines!.length} lines{need ? ` · ${need} to choose` : ""} ↓</span>
+                      : <input className="wide-input" list={DESCRIPTION_OPTIONS} value={r.description} onChange={e => set(i, { description: e.target.value })} maxLength={500} />}
+                  </td>
+                  <td>
+                    {multi
+                      ? <span className="mono">{money(r.amount)}</span>
+                      : <input inputMode="decimal" value={r.amount} placeholder="0.00" onChange={e => set(i, { amount: e.target.value })} maxLength={40} />}
+                  </td>
                   <td>
                     <select value={r.walletId ?? ""} onChange={e => set(i, { walletId: e.target.value ? Number(e.target.value) : null })}>
                       <option value="">— none —</option>
@@ -582,8 +604,17 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
                     <button type="button" className="btn ghost small" disabled={rows.length === 1} aria-label={`Remove row ${i + 1}`}
                       onClick={() => setRows(rs => renumber(rs.filter((_, j) => j !== i)))}>✕</button>
                   </td>
-                </tr>
-              ))}
+                </tr>,
+                multi && (
+                  <tr key={`${i}-lines`} className="lines-row">
+                    <td />
+                    <td colSpan={7}>
+                      <LinesEditor lines={salesLines(r)} descriptions={descriptions} currency="USD" onDescription={(line, text) => setLine(i, line, text)} />
+                    </td>
+                  </tr>
+                ),
+                ];
+              })}
             </tbody>
             <tfoot>
               <tr><td colSpan={5} className="right">TOTAL</td><td className="mono">USD {money(total)}</td><td colSpan={2} /></tr>
@@ -593,12 +624,155 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
         <div className="inline">
           <button type="button" className="btn secondary" disabled={rows.length >= 500} onClick={() => addRows(1)}>＋ Add row</button>
           <button type="button" className="btn secondary" disabled={rows.length >= 500} onClick={() => addRows(5)}>＋ Add 5 rows</button>
-          <button type="button" className="btn primary push-right" disabled={busy} onClick={() => void generate()}>
+          {missing > 0 && <span className="lines-note need push-right">Choose a description for {missing} line{missing === 1 ? "" : "s"} to generate</span>}
+          <button type="button" className={`btn primary${missing ? "" : " push-right"}`} disabled={busy || missing > 0} onClick={() => void generate()}>
             {busy ? "Generating…" : rows.length === 1 ? "Generate invoice (.docx)" : `Generate ${rows.length} invoices (.zip)`}
           </button>
         </div>
       </Card>
     </div>
+  );
+}
+
+/* ───────────────────────── Descriptions (lines 2+) ───────────────────────── */
+
+const DESCRIPTION_OPTIONS = "invoice-description-options";
+
+/** Suggestions for line 1 (typed or picked): Advertising Services + the uploaded list. */
+function DescriptionOptions({ descriptions }: { descriptions: InvoiceDescription[] }) {
+  return (
+    <datalist id={DESCRIPTION_OPTIONS}>
+      <option value={DEFAULT_DESCRIPTION} />
+      {descriptions.filter(d => d.text !== DEFAULT_DESCRIPTION).map(d => <option key={d.id} value={d.text} />)}
+    </datalist>
+  );
+}
+
+/** Lines 2+ without a description (Generate waits until there are none). */
+const missingLines = (lists: { description?: string }[][]) => lists.reduce((n, ls) => n + ls.slice(1).filter(l => !(l.description ?? "").trim()).length, 0);
+
+/** Descriptions Excel: upload (only the "Description" column), View list, Clear all, file chip with ×. */
+function DescriptionsCard({ descriptions, reload, notify }: { descriptions: InvoiceDescription[]; reload: () => Promise<void>; notify: Notify }) {
+  const [file, setFile] = useState<Uploaded | null>(null);
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function run(job: () => Promise<void>) {
+    setBusy(true);
+    try {
+      await job();
+    } catch (err) {
+      notify("error", (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const upload = (f: File) => run(async () => {
+    const r = await api<{ added: number; existing: number; warnings: string[]; ids: number[] }>("/api/invoices/descriptions/import", "POST", await fileBody(f));
+    await reload();
+    setFile({ name: f.name, detail: `${r.ids.length} description${r.ids.length === 1 ? "" : "s"} · ${r.added} added${r.existing ? `, ${r.existing} already saved` : ""}`, ids: r.ids });
+    notify("ok", `Descriptions: ${r.added} added${r.existing ? `, ${r.existing} already saved` : ""}${r.warnings.length ? ` (${r.warnings.length} skipped)` : ""}.`);
+  });
+
+  const removeFile = () => {
+    if (!file) return;
+    const ids = file.ids ?? [];
+    if (ids.length && !window.confirm(`Remove the ${ids.length} descriptions saved from ${file.name}? Generated documents are not changed.`)) return;
+    void run(async () => {
+      if (ids.length) await api("/api/invoices/descriptions/remove", "POST", { ids });
+      await reload();
+      setFile(null);
+      notify("ok", `Removed the descriptions from ${file.name}.`);
+    });
+  };
+
+  const removeOne = (d: InvoiceDescription) => run(async () => {
+    await api("/api/invoices/descriptions/remove", "POST", { ids: [d.id] });
+    await reload();
+  });
+
+  const clearAll = () => {
+    if (!window.confirm(`Delete all ${descriptions.length} saved descriptions? Generated documents are not changed.`)) return;
+    void run(async () => {
+      await api("/api/invoices/descriptions", "DELETE");
+      await reload();
+      setFile(null);
+      notify("ok", "Descriptions list cleared.");
+    });
+  };
+
+  return (
+    <Card title="Descriptions" icon="✎" className="descriptions-card">
+      <div className="inline wrap">
+        <FilePick label="Upload File" busy={busy} onFile={f => void upload(f)} />
+        {file && <FileChip file={file} disabled={busy} removeLabel="Remove this file's descriptions" onRemove={removeFile} />}
+      </div>
+      <span className="muted small">
+        Excel (.xlsx) or CSV with a <b>Description</b> column. Line 1 of every invoice and voucher is &ldquo;{DEFAULT_DESCRIPTION}&rdquo;;
+        when a date has several payments, you pick lines 2, 3… from this list in the table below.
+      </span>
+      <div className="inline wrap vendor-count">
+        <span><b>{descriptions.length}</b> description{descriptions.length === 1 ? "" : "s"} saved</span>
+        {descriptions.length > 0 && (
+          <button type="button" className="link-btn" aria-expanded={show} onClick={() => setShow(!show)}>{show ? "Hide list" : "View list"}</button>
+        )}
+        {descriptions.length > 0 && (
+          <button type="button" className="btn danger small push-right" disabled={busy} onClick={clearAll}>Clear all</button>
+        )}
+      </div>
+      {show && descriptions.length > 0 && (
+        <ul className="vendor-list">
+          {descriptions.map(d => (
+            <li key={d.id}>
+              <div><strong>{d.text}</strong></div>
+              <button type="button" className="btn ghost small" aria-label={`Delete ${d.text}`} disabled={busy} onClick={() => void removeOne(d)}>✕</button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+/** Lines of one invoice / voucher: line 1 typed (default Advertising Services), lines 2+ picked from the Descriptions list. */
+function LinesEditor({ lines, descriptions, currency, onDescription }: {
+  lines: InvoiceLine[];
+  descriptions: InvoiceDescription[];
+  currency: string;
+  onDescription: (line: number, text: string) => void;
+}) {
+  const total = sum(lines.map(l => l.amount));
+  return (
+    <table className="lines-table">
+      <thead><tr><th>Line</th><th>Wallet</th><th>Description</th><th className="right">Amount ({currency})</th></tr></thead>
+      <tbody>
+        {lines.map((l, j) => {
+          const used = new Set(lines.filter((_, k) => k !== j).map(x => x.description));
+          const options = descriptions.map(d => d.text);
+          if (l.description && !options.includes(l.description)) options.unshift(l.description);
+          return (
+            <tr key={j} className={j > 0 && !l.description.trim() ? "needs-pick" : undefined}>
+              <td className="muted">{j + 1}</td>
+              <td><code className="wallet-short" title={l.wallet}>{walletSummary([{ wallet: l.wallet ?? "", amount: "" }])}</code></td>
+              <td>
+                {j === 0 ? (
+                  <input className="wide-input" list={DESCRIPTION_OPTIONS} value={l.description} maxLength={500} aria-label="Line 1 description"
+                    placeholder={DEFAULT_DESCRIPTION} onChange={e => onDescription(0, e.target.value)} />
+                ) : (
+                  <select className="wide-input" value={l.description} aria-label={`Line ${j + 1} description`} onChange={e => onDescription(j, e.target.value)}>
+                    <option value="">{descriptions.length ? "Choose description…" : "Upload a Descriptions list first"}</option>
+                    {options.map(t => <option key={t} value={t}>{t}{used.has(t) ? "  (used above)" : ""}</option>)}
+                  </select>
+                )}
+              </td>
+              <td className="mono right">{money(l.amount)}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+      <tfoot><tr><td colSpan={3} className="right">Invoice total ({lines.length} lines)</td><td className="mono right">{money(total)}</td></tr></tfoot>
+    </table>
   );
 }
 
@@ -720,6 +894,12 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   const changePaidTo = (id: number) => { setVendorId(id); setDays(ds => renumber(ds, id)); };
   const changeFirst = (v: string) => { setFirstNumber(v); setDays(ds => renumber(ds, vendorId, v)); };
   /** One-payment voucher (typed in, or uploaded with a single payment): its wallet and amount are edited in the table. */
+  /** Line 1 is the voucher's description; lines 2+ are each payment's own. */
+  const setLine = (i: number, line: number, text: string) => setDays(ds => ds.map((d, j) => (j !== i ? d : line === 0
+    ? { ...d, description: text }
+    : { ...d, payments: d.payments.map((p, k) => (k === line ? { ...p, description: text } : p)) })));
+  const dayLines = (d: Day): InvoiceLine[] => d.payments.map((p, k) => ({ wallet: p.wallet, amount: p.amount, description: k === 0 ? d.description : p.description ?? "" }));
+  const missing = missingLines(days.filter(d => d.payments.length > 1).map(dayLines));
   const setPayment = (i: number, patch: Partial<DayPayment>) =>
     setDays(ds => ds.map((d, j) => (j === i ? { ...d, payments: [{ ...(d.payments[0] ?? { wallet: "", amount: "" }), ...patch }] } : d)));
 
@@ -805,6 +985,8 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
         )}
       </Card>
 
+      <DescriptionsCard descriptions={setup.descriptions} reload={reload} notify={notify} />
+
       <Card title="Upload Payments File" icon="③">
         <div className="inline wrap">
           <FilePick label="Upload Payments File" busy={busy === "payments"} onFile={f => void uploadPayments(f)} />
@@ -825,12 +1007,16 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
             <span className="field-label push-right">Without a shortcut, numbers start at</span>
             <input className="number-start" value={firstNumber} maxLength={80} onChange={e => changeFirst(e.target.value)} />
           </div>
+          <DescriptionOptions descriptions={setup.descriptions} />
           <div className="invoice-table">
             <table>
               <thead><tr><th>No.</th><th>Date</th><th>Paid To</th><th>Wallet</th><th>Description</th><th className="right">Amount ({VOUCHER.currency})</th><th /></tr></thead>
               <tbody>
-                {days.map((d, i) => (
-                  <tr key={i}>
+                {days.map((d, i) => {
+                  const multi = d.payments.length > 1;
+                  const need = multi ? missingLines([dayLines(d)]) : 0;
+                  return [
+                  <tr key={i} className={multi ? "has-lines" : undefined}>
                     <td><input value={d.number} maxLength={80} onChange={e => setDay(i, { number: e.target.value })} /></td>
                     <td><input type="date" value={d.date} onChange={e => setDay(i, { date: e.target.value })} /></td>
                     <td>
@@ -852,7 +1038,11 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
                         )}
                       </div>
                     </td>
-                    <td><input className="wide-input" value={d.description} maxLength={500} onChange={e => setDay(i, { description: e.target.value })} /></td>
+                    <td>
+                      {multi
+                        ? <span className={need ? "lines-note need" : "lines-note"}>{d.payments.length} lines{need ? ` · ${need} to choose` : ""} ↓</span>
+                        : <input className="wide-input" list={DESCRIPTION_OPTIONS} value={d.description} maxLength={500} onChange={e => setDay(i, { description: e.target.value })} />}
+                    </td>
                     <td className="mono right">
                       {d.payments.length <= 1
                         ? <input className="amount-input" inputMode="decimal" value={d.payments[0]?.amount ?? ""} placeholder="0.00" maxLength={40}
@@ -860,8 +1050,17 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
                         : money(sum(d.payments.map(p => p.amount)))}
                     </td>
                     <td><button type="button" className="btn ghost small" aria-label={`Remove voucher ${i + 1}`} onClick={() => setDays(ds => renumber(ds.filter((_, j) => j !== i)))}>✕</button></td>
-                  </tr>
-                ))}
+                  </tr>,
+                  multi && (
+                    <tr key={`${i}-lines`} className="lines-row">
+                      <td />
+                      <td colSpan={6}>
+                        <LinesEditor lines={dayLines(d)} descriptions={setup.descriptions} currency={VOUCHER.currency} onDescription={(line, text) => setLine(i, line, text)} />
+                      </td>
+                    </tr>
+                  ),
+                  ];
+                })}
                 {days.length === 0 && (
                   <tr><td colSpan={7} className="muted empty-row">No vouchers yet — upload a payments file above, or click ＋ Add row.</td></tr>
                 )}
@@ -875,7 +1074,8 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
             {days.length > 0 && (
               <button type="button" className="btn ghost" onClick={() => { if (window.confirm("Remove every row from the table?")) { setDays([]); setPaymentsFile(null); } }}>Clear table</button>
             )}
-            <button type="button" className="btn primary big push-right" disabled={busy !== "" || days.length === 0} onClick={() => void generate()}>
+            {missing > 0 && <span className="lines-note need push-right">Choose a description for {missing} line{missing === 1 ? "" : "s"} to generate</span>}
+            <button type="button" className={`btn primary big${missing ? "" : " push-right"}`} disabled={busy !== "" || days.length === 0 || missing > 0} onClick={() => void generate()}>
               {busy === "generate" ? "Generating…" : days.length <= 1 ? "Generate voucher (.docx)" : `Generate ${days.length} vouchers (.zip)`}
             </button>
           </div>

@@ -98,6 +98,7 @@ const fromSchema = z.object({
     number: z.string().max(80), date: isoDate, description: z.string().max(500), amount: money,
     walletId: z.number().int().positive().nullable(),
     clientId: z.number().int().positive().nullable().optional(),
+    lines: z.array(z.object({ description: z.string().max(500).default(""), amount: money })).max(5000).optional(),
   })).max(500),
 });
 const toSchema = z.object({
@@ -109,7 +110,7 @@ const toSchema = z.object({
   days: z.array(z.object({
     number: z.string().max(80), date: isoDate, description: z.string().max(500).default(""),
     vendorId: z.number().int().positive().nullable().default(null),
-    payments: z.array(z.object({ wallet: z.string().max(200).default(""), amount: money })).max(5000),
+    payments: z.array(z.object({ wallet: z.string().max(200).default(""), amount: money, description: z.string().max(500).optional() })).max(5000),
   })).max(500),
 });
 const salesUploadSchema = z.object({
@@ -119,6 +120,8 @@ const salesUploadSchema = z.object({
   combine: z.boolean().default(false),
   clientId: z.number().int().positive().nullable().default(null),
 });
+const descriptionsImportSchema = z.object({ fileName: z.string().max(200), data: z.string().max(INVOICE_BODY) });
+const descriptionsRemoveSchema = z.object({ ids: z.array(z.number().int().positive()).max(2000) });
 const removePartiesSchema = z.object({ kind: z.enum(["sender", "client", "vendor"]), ids: z.array(z.number().int().positive()).max(1000) });
 const importSchema = z.object({
   kind: z.enum(["sender", "client", "vendor"]), fileName: z.string().max(200), data: z.string().max(INVOICE_BODY),
@@ -308,6 +311,16 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
         }
         if (method === "POST" && path === "/api/invoices/parties") {
           return send(res, 200, await inv.saveParty(parse(partySchema, await readJson(req, INVOICE_BODY)))), true;
+        }
+        if (method === "POST" && path === "/api/invoices/descriptions/import") {
+          const body = parse(descriptionsImportSchema, await readJson(req, INVOICE_BODY));
+          return send(res, 200, await inv.importDescriptions(body.fileName, body.data)), true;
+        }
+        if (method === "POST" && path === "/api/invoices/descriptions/remove") {
+          return send(res, 200, { removed: await inv.removeDescriptions(parse(descriptionsRemoveSchema, await readJson(req)).ids) }), true;
+        }
+        if (method === "DELETE" && path === "/api/invoices/descriptions") {
+          return send(res, 200, { removed: await inv.removeDescriptions(null) }), true;
         }
         if (method === "POST" && path === "/api/invoices/parties/remove") {
           const body = parse(removePartiesSchema, await readJson(req));

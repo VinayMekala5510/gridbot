@@ -2,12 +2,12 @@
 import { randomBytes } from "node:crypto";
 import Decimal from "decimal.js";
 import JSZip from "jszip";
-import { cleanPrefix, isIsoDate, nextCounters, numberRows, prefixNumber } from "../../shared/invoices";
+import { cleanPrefix, isIsoDate, lineDescriptions, nextCounters, numberRows, prefixNumber } from "../../shared/invoices";
 import type { DayRecord, FromRow, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, WalletLink } from "../../shared/invoices";
 import type { Store } from "../store/types";
 import { dayRecordDocx, fromInvoiceDocx, readLogo } from "./docx";
 import {
-  dayTotal, dayWallets, groupByDate, readTable, readUpload, rowsToParties, rowsToSales, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx,
+  dayTotal, dayWallets, groupByDate, readTable, readUpload, rowsToDescriptions, rowsToParties, rowsToSales, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx,
   SheetError,
 } from "./sheet";
 import type { SalesFill } from "./sheet";
@@ -74,7 +74,35 @@ export class InvoiceService {
       },
       wallets: await this.store.listInvoiceWallets(),
       counters: { from: await this.counters("from"), to: await this.counters("to") },
+      descriptions: await this.store.listInvoiceDescriptions(),
     };
+  }
+
+  /** Descriptions list upload: new texts are saved (ignoring case); returns the ids of every text in the file. */
+  async importDescriptions(fileName: string, base64: string) {
+    const data = Buffer.from(base64, "base64");
+    if (!data.length) throw new InvoiceError("The file is empty");
+    const { texts, warnings } = await this.sheet(async () => rowsToDescriptions(await readTable(fileName, data)));
+    const saved = await this.store.listInvoiceDescriptions();
+    const byText = new Map(saved.map(d => [d.text.toLowerCase(), d]));
+    if (saved.length + texts.filter(t => !byText.has(t.toLowerCase())).length > 2000) throw new InvoiceError("At most 2,000 descriptions can be saved — clear some first");
+    let added = 0;
+    const ids: number[] = [];
+    for (const text of texts) {
+      let d = byText.get(text.toLowerCase());
+      if (!d) {
+        d = await this.store.addInvoiceDescription(text);
+        byText.set(text.toLowerCase(), d);
+        added++;
+      }
+      ids.push(d.id);
+    }
+    return { added, existing: texts.length - added, warnings, ids };
+  }
+
+  /** Deletes saved descriptions (all when ids is null). Generated documents are not changed. */
+  removeDescriptions(ids: number[] | null) {
+    return this.store.deleteInvoiceDescriptions(ids);
   }
 
   /** Next number per shortcut, continuing from every document already generated in that mode. */
@@ -214,6 +242,7 @@ export class InvoiceService {
     const numbers = numberRows(ids, partyPrefix(vendors, vendorId), await this.counters("to"), firstNumber);
     const days = groups.map(({ key: _k, ...g }, i) => ({
       ...g, number: numbers[i], vendorId: ids[i], linkedTo: ids[i], total: dayTotal(g), wallets: dayWallets(g),
+      payments: g.payments.map((p, j) => ({ ...p, description: j === 0 ? undefined : "" })),
     }));
     return { days, rows: rows.length, remembered: days.filter(d => d.linkedTo).length, warnings };
   }
@@ -252,7 +281,10 @@ export class InvoiceService {
         walletId = w.id;
       }
       const i = out.length;
-      out.push({ number: numbers[i], date: r.date, description: r.description, amount: r.amount, walletId, clientId: ids[i], linkedTo: ids[i] });
+      out.push({
+        number: numbers[i], date: r.date, description: r.description, amount: r.amount, walletId, clientId: ids[i], linkedTo: ids[i],
+        ...(r.lines ? { lines: r.lines.map((l, j) => ({ description: j === 0 ? r.description : "", amount: l.amount, wallet: l.wallet })) } : {}),
+      });
     }
     if (addedWallets) warnings.unshift(`Saved ${addedWallets} new payment wallet${addedWallets === 1 ? "" : "s"} from the sheet.`);
     return { rows: out, remembered: out.filter(r => r.linkedTo).length, warnings };
@@ -329,18 +361,25 @@ export class InvoiceService {
     const rows = this.checkRows(input.rows);
     const prepared = rows.map((r, i) => {
       const n = `Row ${i + 1}`;
-      if (!r.description.trim()) throw new InvoiceError(`${n}: description is required`);
+      const multi = (r.lines?.length ?? 0) > 1;
+      const texts = lineDescriptions(r.description, multi ? r.lines!.slice(1).map(l => l.description) : []);
+      const missing = texts.findIndex(t => !t);
+      if (missing >= 0) throw new InvoiceError(`${r.number || n}: choose a description for line ${missing + 1}`);
+      const lines = multi
+        ? r.lines!.map((l, j) => ({ description: texts[j], amount: positive(`${n}, line ${j + 1}: amount`, l.amount) }))
+        : [{ description: texts[0], amount: positive(`${n}: amount`, r.amount) }];
+      const amount = lines.reduce((s, l) => s.plus(l.amount), new Decimal(0)).toFixed();
       const wallet = r.walletId ? wallets.find(w => w.id === r.walletId) : null;
       if (r.walletId && !wallet) throw new InvoiceError(`${n}: the selected payment wallet no longer exists`);
       const client = r.clientId ? clients.get(r.clientId) : fallback;
       if (!client) throw new InvoiceError(`${n}: the selected Bill To client no longer exists`);
-      return { ...r, client, description: r.description.trim(), amount: positive(`${n}: amount`, r.amount), wallet: wallet ?? null };
+      return { ...r, client, description: texts[0], amount, lines, wallet: wallet ?? null };
     });
     await this.checkIssued("from", prepared.map(r => ({ number: r.number, party: r.client })));
     const batchId = this.batchId();
     const out: InvoiceHistoryRow[] = [];
     for (const r of prepared) {
-      const docx = await fromInvoiceDocx({ sender, client: r.client, number: r.number, date: r.date, description: r.description, amount: r.amount, wallet: r.wallet });
+      const docx = await fromInvoiceDocx({ sender, client: r.client, number: r.number, date: r.date, lines: r.lines, amount: r.amount, wallet: r.wallet });
       out.push(await this.store.insertInvoice({
         mode: "from", batchId, number: r.number, date: r.date, issuer: sender.name, billTo: r.client.name,
         description: r.description, total: r.amount, fileName: `Invoice_${safe(r.number)}_${r.date}.docx`, docx,
@@ -360,9 +399,14 @@ export class InvoiceService {
       const vendorId = d.vendorId ?? input.vendorId;
       const vendor = vendorId ? vendors.get(vendorId) : undefined;
       if (!vendor) throw new InvoiceError(`${n}: choose a vendor (Paid To)`);
-      const payments = (d.payments ?? []).map((p, j) => ({ wallet: String(p.wallet ?? "").trim(), amount: positive(`${n}, payment ${j + 1}: amount`, p.amount) }));
-      if (!payments.length) throw new InvoiceError(`${n}: has no payments`);
-      return { ...d, vendor, description: d.description.trim(), payments };
+      if (!(d.payments ?? []).length) throw new InvoiceError(`${n}: has no payments`);
+      const texts = lineDescriptions(d.description, d.payments.slice(1).map(p => p.description));
+      const missing = texts.findIndex(t => !t);
+      if (missing >= 0) throw new InvoiceError(`${d.number || n}: choose a description for line ${missing + 1}`);
+      const payments = d.payments.map((p, j) => ({
+        wallet: String(p.wallet ?? "").trim(), amount: positive(`${n}, payment ${j + 1}: amount`, p.amount), description: texts[j],
+      }));
+      return { ...d, vendor, description: texts[0], payments };
     });
     await this.checkIssued("to", prepared.map(d => ({ number: d.number, party: d.vendor })));
     const batchId = this.batchId();
@@ -376,7 +420,7 @@ export class InvoiceService {
       });
       out.push(await this.store.insertInvoice({
         mode: "to", batchId, number: d.number, date: d.date, issuer: company.name, billTo: d.vendor.name,
-        description: d.description || title, total, fileName: `${safe(title)}_${safe(d.number)}_${safe(d.vendor.name)}_${d.date}.docx`, docx,
+        description: d.description, total, fileName: `${safe(title)}_${safe(d.number)}_${safe(d.vendor.name)}_${d.date}.docx`, docx,
       }));
     }
     await this.remember("vendor", prepared.flatMap(d => d.payments.map(p => ({ wallet: p.wallet, party: d.vendor }))));

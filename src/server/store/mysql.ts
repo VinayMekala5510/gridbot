@@ -176,6 +176,11 @@ const SCHEMA = [
     updated_at DATETIME(3) NOT NULL,
     UNIQUE KEY uq_wallet_links (kind, wallet)
   ) ENGINE=InnoDB`,
+  `CREATE TABLE IF NOT EXISTS invoice_descriptions (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    text VARCHAR(500) NOT NULL,
+    created_at DATETIME(3) NOT NULL
+  ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS app_settings (
     name VARCHAR(100) PRIMARY KEY,
     value TEXT NOT NULL,
@@ -627,6 +632,21 @@ export class MysqlStore implements Store {
     await this.pool.execute(
       "INSERT INTO invoice_wallet_links (kind, wallet, party_id, party_name, updated_at) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE party_id = VALUES(party_id), party_name = VALUES(party_name), updated_at = VALUES(updated_at)",
       [l.kind, l.wallet, l.partyId, l.partyName, new Date()]);
+  }
+  async listInvoiceDescriptions() {
+    const [rows] = await this.pool.execute<Row[]>("SELECT id, text FROM invoice_descriptions ORDER BY id");
+    return rows.map(r => ({ id: Number(r.id), text: String(r.text) }));
+  }
+  async addInvoiceDescription(text: string) {
+    const [res] = await this.pool.execute<ResultSetHeader>("INSERT INTO invoice_descriptions (text, created_at) VALUES (?, ?)", [text, new Date()]);
+    return { id: res.insertId, text };
+  }
+  async deleteInvoiceDescriptions(ids: number[] | null) {
+    if (ids && !ids.length) return 0;
+    const [res] = ids
+      ? await this.pool.query<ResultSetHeader>("DELETE FROM invoice_descriptions WHERE id IN (?)", [ids])
+      : await this.pool.execute<ResultSetHeader>("DELETE FROM invoice_descriptions");
+    return res.affectedRows;
   }
   async listInvoiceFiles(batchId: string) {
     const [rows] = await this.pool.execute<Row[]>("SELECT file_name, docx FROM invoices WHERE batch_id = ? ORDER BY id", [batchId]);

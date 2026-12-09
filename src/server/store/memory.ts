@@ -1,6 +1,6 @@
 import Decimal from "decimal.js";
 import type { BotConfig, BotStatus, OrderStatus } from "../../shared/types";
-import type { InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceWallet, WalletLink } from "../../shared/invoices";
+import type { InvoiceDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceWallet, WalletLink } from "../../shared/invoices";
 import type {
   AccountRecord, AlertRecord, BasketPatch, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
   OrderPatch, OrderRecord, RoundtripRecord, Store,
@@ -79,6 +79,19 @@ export class MemoryStore implements Store {
   }
   async deleteAllInvoices() { const n = this.invoices.length; this.invoices = []; return n; }
   async listInvoiceNumbers(mode: InvoiceMode) { return this.invoices.filter(x => x.mode === mode).map(x => x.number); }
+  descriptions: InvoiceDescription[] = [];
+  private nextDescriptionId = 1;
+  async listInvoiceDescriptions() { return this.descriptions.map(d => ({ ...d })); }
+  async addInvoiceDescription(text: string) {
+    const d = { id: this.nextDescriptionId++, text };
+    this.descriptions.push(d);
+    return { ...d };
+  }
+  async deleteInvoiceDescriptions(ids: number[] | null) {
+    const before = this.descriptions.length;
+    this.descriptions = ids ? this.descriptions.filter(d => !ids.includes(d.id)) : [];
+    return before - this.descriptions.length;
+  }
   walletLinks: WalletLink[] = [];
   async listWalletLinks(kind: WalletLink["kind"]) { return this.walletLinks.filter(l => l.kind === kind).map(l => ({ ...l })); }
   async saveWalletLink(link: WalletLink) {

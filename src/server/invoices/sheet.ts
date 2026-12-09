@@ -244,7 +244,11 @@ export async function readUpload(fileName: string, data: Buffer): Promise<{ rows
 }
 
 /** One SALES invoice as read from the sheet (Bill To is the one selected on the page; wallet is an address, matched later). */
-export interface SalesSheetRow { number: string; date: string; description: string; amount: string; wallet: string; key: string }
+export interface SalesSheetRow {
+  number: string; date: string; description: string; amount: string; wallet: string; key: string;
+  /** Each payment of a combined day (only when there are 2 or more). */
+  lines?: { amount: string; wallet: string }[];
+}
 
 export interface SalesFill {
   /** Number for the first row when the sheet has none; later blanks count up from the row above. */
@@ -265,18 +269,48 @@ export interface SalesFill {
  */
 export function rowsToSales(rows: string[][], fill: SalesFill, combine = false, keyOf: (wallet: string) => string = () => ""): { rows: SalesSheetRow[]; warnings: string[] } {
   const { rows: payments, warnings } = readInvoiceRows(rows);
-  let list: (SheetRow & { key: string })[] = payments.map(r => ({ ...r, key: keyOf(r.wallet) }));
+  let list: (SheetRow & { key: string; lines?: { amount: string; wallet: string }[] })[] = payments.map(r => ({ ...r, key: keyOf(r.wallet) }));
   if (combine) {
     list = groupRows(payments, keyOf).map(g => {
       const wallets = [...new Set(g.rows.map(r => r.wallet).filter(Boolean))];
       if (wallets.length > 1) warnings.push(`${g.date}: ${wallets.length} different wallets — the invoice shows the first (${wallets[0]})`);
-      return { date: g.date, key: g.key, amount: g.rows.reduce((sum, r) => sum.plus(r.amount), new Decimal(0)).toFixed(), wallet: wallets[0] ?? "" };
+      return {
+        date: g.date, key: g.key, amount: g.rows.reduce((sum, r) => sum.plus(r.amount), new Decimal(0)).toFixed(), wallet: wallets[0] ?? "",
+        lines: g.rows.length > 1 ? g.rows.map(r => ({ amount: r.amount, wallet: r.wallet })) : undefined,
+      };
     });
   }
   if (list.length > 500) throw new SheetError(`Too many invoices (${list.length}) — 500 at most per upload`);
   const first = fill.firstNumber.trim() || "INV-0001";
   const description = fill.description.trim() || "Advertising Services";
-  return { rows: list.map((r, i) => ({ number: incrementNumber(first, i), date: r.date, description, amount: r.amount, wallet: r.wallet, key: r.key })), warnings };
+  return {
+    rows: list.map((r, i) => ({
+      number: incrementNumber(first, i), date: r.date, description, amount: r.amount, wallet: r.wallet, key: r.key,
+      ...("lines" in r && r.lines ? { lines: r.lines } : {}),
+    })),
+    warnings,
+  };
+}
+
+/** Descriptions list → unique texts (case ignored), in sheet order. Only the "Description" column is read. */
+export function rowsToDescriptions(rows: string[][]): { texts: string[]; warnings: string[] } {
+  if (!rows.length) throw new SheetError("The file is empty");
+  const col = exactColumns(rows[0], { text: ["description", "descriptions"] }, ["text"]);
+  const seen = new Set<string>();
+  const texts: string[] = [];
+  const warnings: string[] = [];
+  for (let i = 1; i < rows.length; i++) {
+    const text = (rows[i][col.text!] ?? "").replace(/\s+/gu, " ").trim();
+    if (!text) continue;
+    if (text.length > 500) { warnings.push(`Row ${i + 1}: longer than 500 characters — skipped`); continue; }
+    const k = text.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    texts.push(text);
+  }
+  if (!texts.length) throw new SheetError('No descriptions found under the "Description" header');
+  if (texts.length > 1000) throw new SheetError("Too many descriptions (1,000 at most per upload)");
+  return { texts, warnings };
 }
 
 export interface PartySheetRow { name: string; address: string; prefix: string }

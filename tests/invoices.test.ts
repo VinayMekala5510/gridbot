@@ -10,6 +10,12 @@ import {
 } from "../src/server/invoices/sheet";
 import { MemoryStore } from "../src/server/store/memory";
 
+/** Fills the line 2+ descriptions that the user picks in the preview. */
+const pickDays = <D extends { payments: { description?: string }[] }>(ds: D[]) =>
+  ds.map(d => ({ ...d, payments: d.payments.map((p, j) => (j ? { ...p, description: p.description || "Hosting Services" } : p)) }));
+const pickRows = <R extends { lines?: { description: string }[] }>(rs: R[]) =>
+  rs.map(r => (r.lines ? { ...r, lines: r.lines.map((l, j) => (j ? { ...l, description: l.description || "Hosting Services" } : l)) } : r));
+
 async function docText(buf: Buffer): Promise<string> {
   const zip = await JSZip.loadAsync(buf);
   const xml = await zip.file("word/document.xml")!.async("string");
@@ -49,7 +55,7 @@ test(".docx builders produce Word files with the key text", async () => {
   const from = await fromInvoiceDocx({
     sender: { name: "STRING FINTECH HK LTD.", address: "HK", contact: "info@stringfintech.com", logo: null },
     client: { name: "7searchppc", address: "CA 92346", contact: "", logo: null },
-    number: "INV-0007", date: "2026-12-01", description: "Advertising services", amount: "1500",
+    number: "INV-0007", date: "2026-12-01", lines: [{ description: "Advertising services", amount: "1500" }], amount: "1500",
     wallet: { label: "SOL", address: "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d" },
   } as Parameters<typeof fromInvoiceDocx>[0]);
   const t1 = await docText(from);
@@ -106,7 +112,7 @@ test("service: defaults, generate FROM and TO, history and zip", async () => {
     ],
   }), InvoiceError);
 
-  const day = { number: "PV-0001", date: "2026-12-01", description: "Hosting", vendorId: null, payments: [{ wallet: "w1", amount: "3" }, { wallet: "w1", amount: "4" }] };
+  const day = { number: "PV-0001", date: "2026-12-01", description: "Hosting", vendorId: null, payments: [{ wallet: "w1", amount: "3" }, { wallet: "w1", amount: "4", description: "Hosting" }] };
   // No vendor anywhere → refused.
   await assert.rejects(inv.generateTo({ companyId: setup.parties.sender[0].id, vendorId: null, title: "Payment Voucher", currency: "USDT", days: [day] }), InvoiceError);
   const vendor = await inv.saveParty({ kind: "vendor", name: "Example Vendor A", address: "1 Vendor Road", contact: "" });
@@ -160,7 +166,8 @@ test("invoice sheets: only Date, Amount and Wallet Address are read", () => {
 test("SALES: one invoice per day (summed) or per row, numbers from the page", () => {
   const combined = rowsToSales(readCsv(NOISY), fill, true);
   assert.deepEqual(combined.rows, [
-    { number: "INV-0100", date: "2026-12-01", description: "Advertising Services", amount: "1250.5", wallet: "walletA", key: "" },
+    { number: "INV-0100", date: "2026-12-01", description: "Advertising Services", amount: "1250.5", wallet: "walletA", key: "",
+      lines: [{ amount: "1000", wallet: "walletA" }, { amount: "250.5", wallet: "walletA" }] },
     { number: "INV-0101", date: "2026-12-02", description: "Advertising Services", amount: "400", wallet: "walletB", key: "" },
   ]);
   // The sheet's Invoice Number / Client columns were ignored.
@@ -219,7 +226,7 @@ test("service: strict uploads use the page's Bill To / vendor; bulk import upser
   assert.ok(sales.warnings.some(w => w.includes("2 new payment wallets")));
   // No client was created from the ignored Client column.
   assert.equal((await inv.setup()).parties.client.length, 1);
-  const gen = await inv.generateFrom({ senderId: setup.parties.sender[0].id, clientId: setup.parties.client[0].id, rows: sales.rows });
+  const gen = await inv.generateFrom({ senderId: setup.parties.sender[0].id, clientId: setup.parties.client[0].id, rows: pickRows(sales.rows) });
   assert.ok(gen.invoices.every(i => i.billTo === "7searchppc"));
 
   const vendor = await inv.saveParty({ kind: "vendor", name: "Example Vendor A", address: "", contact: "" });
@@ -227,7 +234,7 @@ test("service: strict uploads use the page's Bill To / vendor; bulk import upser
   assert.equal(parsed.days.length, 2);
   assert.ok(parsed.days.every(d => d.vendorId === null));
   assert.equal((await inv.setup()).parties.vendor.length, 1);
-  const out = await inv.generateTo({ companyId: setup.parties.sender[0].id, vendorId: vendor.id, title: "Payment Voucher", currency: "USDT", days: parsed.days });
+  const out = await inv.generateTo({ companyId: setup.parties.sender[0].id, vendorId: vendor.id, title: "Payment Voucher", currency: "USDT", days: pickDays(parsed.days) });
   assert.ok(out.invoices.every(i => i.billTo === "Example Vendor A" && i.issuer === "STRING FINTECH HK LTD."));
 
   const imp = await inv.importParties("client", "list.tsv",
@@ -283,7 +290,7 @@ test("VENDOR: wallets remember their vendor and each shortcut sequence continues
   const [idmg, abc, plain] = vendors;
   assert.deepEqual(vendors.map(v => v.prefix), ["IDMG", "ABC", ""]);
   const gen = (vendorId: number, days: Parameters<InvoiceService["generateTo"]>[0]["days"]) =>
-    inv.generateTo({ companyId: company, vendorId, title: "Payment Voucher", currency: "USDT", days });
+    inv.generateTo({ companyId: company, vendorId, title: "Payment Voucher", currency: "USDT", days: pickDays(days) });
 
   // 1st upload: every wallet is new → "Paid to" (IDMG), numbers IDMG-001, IDMG-002.
   const first = await inv.parseUpload("p.csv", b64("Date,Amount,Wallet Address\n01-12-2026,100,W1\n01-12-2026,50,W2\n02-12-2026,30,W1\n"), "PV-0001", "", idmg.id);
@@ -330,7 +337,7 @@ test("SALES: wallets remember their client and per-client invoice sequences", as
   const sheet = "Date,Amount,Wallet Address\n01-12-2026,100,WA\n01-12-2026,50,WA\n02-12-2026,70,WA\n";
   const first = await inv.parseSales("s.csv", b64(sheet), { ...fill, combine: true, clientId: beta.id });
   assert.deepEqual(first.rows.map(r => [r.number, r.amount, r.clientId]), [["BETA-001", "150", null], ["BETA-002", "70", null]]);
-  await inv.generateFrom({ senderId: setup.parties.sender[0].id, clientId: beta.id, rows: first.rows });
+  await inv.generateFrom({ senderId: setup.parties.sender[0].id, clientId: beta.id, rows: pickRows(first.rows) });
   // Later, with another Bill To selected: WA is still Beta Ads and continues at 003.
   const later = await inv.parseSales("s.csv", b64("Date,Amount,Wallet Address\n05-01-2027,10,WA\n05-01-2027,20,WB\n"), { ...fill, combine: true, clientId: seven.id });
   assert.deepEqual(later.rows.map(r => [r.number, r.amount, r.clientId]), [["BETA-003", "10", beta.id], ["7SP-001", "20", null]]);
@@ -406,4 +413,46 @@ test("deleting history keeps profiles, wallets, links and number sequences", asy
   assert.deepEqual(parsed.days.map(d => [d.number, d.vendorId]), [["IDMG-003", idmg.id]]);
   await assert.rejects(gen("IDMG-001"), /IDMG-001 was already issued — the next free number for Idlemine Gaming Company is IDMG-003/u);
   assert.equal((await gen("IDMG-003")).invoices[0].number, "IDMG-003");
+});
+
+test("descriptions list and line rule: line 1 Advertising Services, lines 2+ picked", async () => {
+  const inv = new InvoiceService(new MemoryStore());
+  const b64 = (s: string) => Buffer.from(s).toString("base64");
+  const imp = await inv.importDescriptions("d.csv", b64("Notes,Description\nx,Hosting Services\ny,  SEO   Services \nz,hosting services\n,\n"));
+  assert.deepEqual([imp.added, imp.existing], [2, 0]);
+  assert.deepEqual((await inv.setup()).descriptions.map(d => d.text), ["Hosting Services", "SEO Services"]);
+  const again = await inv.importDescriptions("d2.csv", b64("description\nSEO Services\nContent Writing\n"));
+  assert.deepEqual([again.added, again.existing, again.ids.length], [1, 1, 2]);
+  await assert.rejects(inv.importDescriptions("d.csv", b64("Text\nHosting\n")), /"Description"/u);
+  assert.equal(await inv.removeDescriptions(again.ids), 2);
+  assert.deepEqual((await inv.setup()).descriptions.map(d => d.text), ["Hosting Services"]);
+
+  const setup = await inv.setup();
+  const vendor = await inv.saveParty({ kind: "vendor", name: "Vendor A", address: "", contact: "" });
+  const sheet = "Date,Amount,Wallet Address\n01-12-2026,100,WA\n01-12-2026,50,WB\n01-12-2026,25,WA\n02-12-2026,70,WA\n";
+  // VENDOR: one voucher with 3 lines; line 1 is Advertising Services, lines 2+ start empty.
+  const parsed = await inv.parseUpload("p.csv", b64(sheet), "PV-0001", "Advertising Services", vendor.id);
+  assert.deepEqual(parsed.days.map(d => [d.description, d.payments.map(p => p.description ?? "(line 1)")]),
+    [["Advertising Services", ["(line 1)", "", ""]], ["Advertising Services", ["(line 1)"]]]);
+  const base = { companyId: setup.parties.sender[0].id, vendorId: vendor.id, title: "Payment Voucher", currency: "USDT" };
+  await assert.rejects(inv.generateTo({ ...base, days: parsed.days }), /PV-0001: choose a description for line 2/u);
+  const days = parsed.days.map(d => ({ ...d, payments: d.payments.map((p, j) => (j ? { ...p, description: ["", "Hosting Services", "SEO Services"][j] } : p)) }));
+  const out = await inv.generateTo({ ...base, days });
+  assert.deepEqual(out.invoices.map(i => [i.number, i.total, i.description]), [["PV-0001", "175", "Advertising Services"], ["PV-0002", "70", "Advertising Services"]]);
+  const xml = await docText((await inv.file(out.invoices[0].id))!.docx);
+  assert.ok(["Advertising Services", "Hosting Services", "SEO Services", "175.00"].every(t => xml.includes(t)));
+
+  // SALES (one invoice per day): the 3 payments become 3 lines on one invoice.
+  const sales = await inv.parseSales("s.csv", b64(sheet), { firstNumber: "INV-0001", startDate: "", step: "day", description: "", combine: true });
+  assert.deepEqual(sales.rows[0].lines!.map(l => [l.description, l.amount]), [["Advertising Services", "100"], ["", "50"], ["", "25"]]);
+  assert.equal(sales.rows[1].lines, undefined);
+  const req = { senderId: setup.parties.sender[0].id, clientId: setup.parties.client[0].id };
+  await assert.rejects(inv.generateFrom({ ...req, rows: sales.rows }), /INV-0001: choose a description for line 2/u);
+  const gen = await inv.generateFrom({ ...req, rows: pickRows(sales.rows) });
+  assert.deepEqual(gen.invoices.map(i => [i.total, i.description]), [["175", "Advertising Services"], ["70", "Advertising Services"]]);
+  const sx = await docText((await inv.file(gen.invoices[0].id))!.docx);
+  assert.ok(["Advertising Services", "Hosting Services", "100.00", "50.00", "USD 175.00"].every(t => sx.includes(t)));
+  // A single-line invoice with a blank description gets Advertising Services.
+  const one = await inv.generateFrom({ ...req, rows: [{ number: "X-1", date: "2026-12-05", description: " ", amount: "9", walletId: null }] });
+  assert.equal(one.invoices[0].description, "Advertising Services");
 });
