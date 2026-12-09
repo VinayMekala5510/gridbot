@@ -1,7 +1,7 @@
 import Decimal from "decimal.js";
 import type { BotConfig, BotStatus, OrderStatus } from "../../shared/types";
 import type {
-  InvoiceDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceWallet, WalletDescription, WalletLink,
+  DocLayout, InvoiceDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceWallet, WalletDescription, WalletLink,
 } from "../../shared/invoices";
 import type {
   AccountRecord, AlertRecord, BasketPatch, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
@@ -34,16 +34,16 @@ export class MemoryStore implements Store {
     const { deleted: _d, ...rest } = p;
     return { ...rest };
   }
-  async saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null; prefix?: string }) {
+  async saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null; prefix?: string; layout?: DocLayout }) {
     const old = p.id ? this.invoiceParties.find(x => x.id === p.id && !x.deleted) : undefined;
     if (p.id && !old) throw new Error("Profile not found");
     let id: number;
     if (old) {
-      Object.assign(old, { name: p.name, address: p.address, contact: p.contact, logo: p.logo === undefined ? old.logo : p.logo, prefix: p.prefix === undefined ? old.prefix : p.prefix });
+      Object.assign(old, { name: p.name, address: p.address, contact: p.contact, logo: p.logo === undefined ? old.logo : p.logo, prefix: p.prefix === undefined ? old.prefix : p.prefix, layout: p.layout ?? old.layout });
       id = old.id;
     } else {
       id = ++this.seq;
-      this.invoiceParties.push({ id, kind: p.kind, name: p.name, address: p.address, contact: p.contact, prefix: p.prefix ?? "", logo: p.logo ?? null, createdAt: Date.now() });
+      this.invoiceParties.push({ id, kind: p.kind, name: p.name, address: p.address, contact: p.contact, prefix: p.prefix ?? "", logo: p.logo ?? null, layout: p.layout ?? "classic", createdAt: Date.now() });
     }
     return (await this.getInvoiceParty(id))!;
   }

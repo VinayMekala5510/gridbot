@@ -202,7 +202,7 @@ export interface VendorDay {
 }
 
 /**
- * One voucher per date, oldest first, payments in file order. Voucher numbers start at `firstNumber`
+ * One voucher per wallet per date, oldest first, payments in file order. Voucher numbers start at `firstNumber`
  * (blank = left for the user to fill in) and go up by 1 per voucher.
  */
 export function groupByDate(rows: SheetRow[], firstNumber = "", description = "Advertising Services", keyOf: (wallet: string) => string = () => ""): (VendorDay & { key: string })[] {
@@ -215,12 +215,15 @@ export function groupByDate(rows: SheetRow[], firstNumber = "", description = "A
   }));
 }
 
-/** Rows grouped by (date, keyOf(wallet)): oldest date first, then in order of first appearance. */
+/**
+ * Rows grouped by (date, wallet): one document per wallet per date, oldest date first, then in order of first
+ * appearance. `key` is keyOf(wallet) (the party the wallet is linked to).
+ */
 function groupRows(rows: SheetRow[], keyOf: (wallet: string) => string): { date: string; key: string; rows: SheetRow[] }[] {
   const groups = new Map<string, { date: string; key: string; rows: SheetRow[]; first: number }>();
   rows.forEach((r, i) => {
     const key = keyOf(r.wallet);
-    const id = `${r.date}|${key}`;
+    const id = `${r.date}|${r.wallet.trim()}`;
     const g = groups.get(id) ?? { date: r.date, key, rows: [], first: i };
     g.rows.push(r);
     groups.set(id, g);
@@ -265,7 +268,7 @@ export interface SalesFill {
   /** Date for the first row when the sheet has none; later blanks step from the row above. */
   startDate: string;
   step: "day" | "month";
-  /** One invoice per date, amounts added up (for daily payment sheets). */
+  /** One invoice per wallet per date, one line per payment (for daily payment sheets). */
   combine?: boolean;
   /** Used when a row and every row above it have no description. */
   description: string;

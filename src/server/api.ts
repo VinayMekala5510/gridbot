@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isDocLayout } from "../shared/invoices";
 import { z } from "zod";
 import { EXCHANGE_IDS } from "../shared/exchanges";
 import { attemptLogin, clearSession, sessionUser } from "./auth";
@@ -88,6 +89,10 @@ const partySchema = z.object({
   contact: z.string().max(200).default(""),
   logo: z.string().max(2_000_000).nullable().optional(),
   prefix: z.string().max(20).optional(),
+  layout: z.string().max(10).refine(isDocLayout, "unknown document layout").optional(),
+});
+const layoutPreviewSchema = z.object({
+  mode: z.enum(["from", "to"]), layout: z.string().max(10).refine(isDocLayout, "unknown document layout"), senderId: z.coerce.number().int().positive().optional(),
 });
 const walletSchema = z.object({ id: z.number().int().positive().optional(), label: z.string().max(40), address: z.string().max(200) });
 const fromSchema = z.object({
@@ -98,6 +103,7 @@ const fromSchema = z.object({
     number: z.string().max(80), date: isoDate, description: z.string().max(500), amount: money,
     walletId: z.number().int().positive().nullable(),
     clientId: z.number().int().positive().nullable().optional(),
+    senderId: z.number().int().positive().nullable().optional(),
     lines: z.array(z.object({ description: z.string().max(500).default(""), amount: money, wallet: z.string().max(200).optional() })).max(5000).optional(),
   })).max(500),
 });
@@ -110,6 +116,7 @@ const toSchema = z.object({
   days: z.array(z.object({
     number: z.string().max(80), date: isoDate, description: z.string().max(500).default(""),
     vendorId: z.number().int().positive().nullable().default(null),
+    companyId: z.number().int().positive().nullable().default(null),
     payments: z.array(z.object({ wallet: z.string().max(200).default(""), amount: money, description: z.string().max(500).optional() })).max(5000),
   })).max(500),
 });
@@ -343,6 +350,11 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
         if (method === "DELETE" && (m = path.match(/^\/api\/invoices\/wallets\/(\d+)$/u))) {
           await inv.deleteWallet(Number(m[1]));
           return send(res, 200, { ok: true }), true;
+        }
+        if (method === "GET" && path === "/api/invoices/layout-preview") {
+          const q = parse(layoutPreviewSchema, Object.fromEntries(url.searchParams));
+          const { fileName, docx } = await inv.layoutPreview(q.mode, q.layout, q.senderId);
+          return sendFile(res, fileName, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", docx), true;
         }
         if (method === "GET" && (m = path.match(/^\/api\/invoices\/sample-(sales|parties)\.xlsx$/u))) {
           const kind = m[1] as "sales" | "parties";

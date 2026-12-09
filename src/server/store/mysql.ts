@@ -1,7 +1,8 @@
 import Decimal from "decimal.js";
 import mysql, { type Pool, type RowDataPacket, type ResultSetHeader } from "mysql2/promise";
 import type { BotConfig, BotStatus, OrderStatus, RecoveryLot } from "../../shared/types";
-import type { InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, WalletLink } from "../../shared/invoices";
+import { isDocLayout } from "../../shared/invoices";
+import type { DocLayout, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, WalletLink } from "../../shared/invoices";
 import type {
   AccountRecord, AlertRecord, BasketPatch, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
   OrderPatch, OrderRecord, RoundtripRecord, Store,
@@ -200,6 +201,7 @@ const SCHEMA = [
 const ADDED_COLUMNS: { table: string; column: string; ddl: string }[] = [
   { table: "bots", column: "grid_model", ddl: "VARCHAR(20) NOT NULL DEFAULT 'step-grid'" },
   { table: "invoice_parties", column: "prefix", ddl: "VARCHAR(20) NOT NULL DEFAULT ''" },
+  { table: "invoice_parties", column: "layout", ddl: "VARCHAR(20) NOT NULL DEFAULT 'classic'" },
   { table: "bots", column: "total_distance", ddl: "DECIMAL(38,18) NULL" },
   { table: "bots", column: "basket_distance", ddl: "DECIMAL(38,18) NULL" },
   { table: "bots", column: "squareoff_pnl", ddl: "DECIMAL(38,18) NOT NULL DEFAULT 0" },
@@ -541,7 +543,8 @@ export class MysqlStore implements Store {
   private partyFromRow(r: Row): InvoiceParty {
     return {
       id: Number(r.id), kind: r.kind as InvoicePartyKind, name: String(r.name), address: String(r.address),
-      contact: String(r.contact), prefix: r.prefix == null ? "" : String(r.prefix), logo: r.logo === null || r.logo === undefined ? null : String(r.logo), createdAt: ms(r.created_at),
+      contact: String(r.contact), prefix: r.prefix == null ? "" : String(r.prefix), logo: r.logo === null || r.logo === undefined ? null : String(r.logo),
+      layout: isDocLayout(r.layout) ? r.layout : "classic", createdAt: ms(r.created_at),
     };
   }
   async listInvoiceParties(kind: InvoicePartyKind) {
@@ -552,7 +555,7 @@ export class MysqlStore implements Store {
     const [rows] = await this.pool.execute<Row[]>("SELECT * FROM invoice_parties WHERE id = ? AND deleted_at IS NULL", [id]);
     return rows[0] ? this.partyFromRow(rows[0]) : null;
   }
-  async saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null; prefix?: string }) {
+  async saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null; prefix?: string; layout?: DocLayout }) {
     let id = p.id;
     if (id) {
       if (p.logo === undefined) {
@@ -563,10 +566,11 @@ export class MysqlStore implements Store {
           [p.name, p.address, p.contact, p.logo, id]);
       }
       if (p.prefix !== undefined) await this.pool.execute("UPDATE invoice_parties SET prefix = ? WHERE id = ? AND deleted_at IS NULL", [p.prefix, id]);
+      if (p.layout !== undefined) await this.pool.execute("UPDATE invoice_parties SET layout = ? WHERE id = ? AND deleted_at IS NULL", [p.layout, id]);
     } else {
       const [res] = await this.pool.execute<ResultSetHeader>(
-        "INSERT INTO invoice_parties (kind, name, address, contact, prefix, logo, created_at) VALUES (?,?,?,?,?,?,?)",
-        [p.kind, p.name, p.address, p.contact, p.prefix ?? "", p.logo ?? null, new Date()]);
+        "INSERT INTO invoice_parties (kind, name, address, contact, prefix, logo, layout, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        [p.kind, p.name, p.address, p.contact, p.prefix ?? "", p.logo ?? null, p.layout ?? "classic", new Date()]);
       id = res.insertId;
     }
     const saved = await this.getInvoiceParty(id);

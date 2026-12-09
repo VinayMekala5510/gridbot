@@ -1,6 +1,6 @@
 import type { RecoveryLot } from "../../shared/types";
 import type {
-  InvoiceDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceWallet, WalletDescription, WalletLink,
+  DocLayout, InvoiceDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceWallet, WalletDescription, WalletLink,
 } from "../../shared/invoices";
 import type { BasketKind, BasketReason, BotConfig, Direction, BotStatus, ExchangeId, OrderRole, OrderStatus, Side } from "../../shared/types";
 
@@ -188,7 +188,7 @@ export interface Store {
   listInvoiceParties(kind: InvoicePartyKind): Promise<InvoiceParty[]>;
   getInvoiceParty(id: number): Promise<InvoiceParty | null>;
   /** Creates (no id) or updates a party; logo / prefix undefined keep the current value. */
-  saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null; prefix?: string }): Promise<InvoiceParty>;
+  saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null; prefix?: string; layout?: DocLayout }): Promise<InvoiceParty>;
   deleteInvoiceParty(id: number): Promise<void>;
   listInvoiceWallets(): Promise<InvoiceWallet[]>;
   saveInvoiceWallet(w: { id?: number; label: string; address: string }): Promise<InvoiceWallet>;

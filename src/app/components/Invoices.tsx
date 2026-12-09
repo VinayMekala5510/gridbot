@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import {
-  addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, displayDate, isIsoDate, money, numberRows,
+  addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, DOC_LAYOUTS, displayDate, isIsoDate, money, numberRows,
 } from "@/shared/invoices";
 import type {
   DayPayment, FromRow, InvoiceDescription, InvoiceLine, LineSource, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet,
@@ -12,7 +12,10 @@ import { Card, Field } from "./ui";
 type Notify = (kind: "ok" | "error", text: string) => void;
 type Generated = { batchId: string; invoices: InvoiceHistoryRow[] };
 /** A TO-mode day as shown in the preview table. */
-type Day = { number: string; date: string; description: string; vendorId: number | null; payments: DayPayment[]; linkedTo?: number | null };
+type Day = {
+  number: string; date: string; description: string; vendorId: number | null; payments: DayPayment[]; linkedTo?: number | null;
+  companyId?: number | null; companyLinked?: number | null;
+};
 
 /** "Name (IDMG)" for dropdowns. */
 const partyLabel = (p: InvoiceParty) => (p.prefix ? `${p.name} (${p.prefix})` : p.name);
@@ -45,6 +48,27 @@ function LinkTag({ linkedTo, partyId }: { linkedTo?: number | null; partyId: num
   if (!linkedTo) return <span className="link-tag new" title="New wallet — linked to this company when you click Generate">New</span>;
   if (partyId === linkedTo) return <span className="link-tag kept" title="This wallet was linked to this company before">↺ Remembered</span>;
   return <span className="link-tag changed" title="The wallet's saved link moves to this company when you click Generate">Changed</span>;
+}
+
+/** Our Company for one document: the page's choice (default) or another profile; remembered per wallet on Generate. */
+function IssuerCell({ senders, pageId, value, linked, onChange }: {
+  senders: InvoiceParty[]; pageId: number | null; value: number | null | undefined; linked?: number | null; onChange: (id: number | null) => void;
+}) {
+  const page = senders.find(s => s.id === pageId);
+  const effective = value ?? pageId;
+  return (
+    <div className="party-cell">
+      <select value={value && value !== pageId ? value : ""} onChange={e => onChange(e.target.value ? Number(e.target.value) : null)} aria-label="Our Company">
+        <option value="">{page ? `${page.name} (default)` : "— default —"}</option>
+        {senders.filter(s => s.id !== pageId).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+      </select>
+      {linked !== undefined && (linked
+        ? effective === linked
+          ? <span className="link-tag kept" title="This wallet's documents were issued by this company before">↺ Remembered</span>
+          : <span className="link-tag changed" title="This wallet will be remembered with this company when you click Generate">Changed</span>
+        : <span className="link-tag new" title="New wallet — remembered with this company when you click Generate">New</span>)}
+    </div>
+  );
 }
 
 /** Tab names: SALES = our outgoing invoices (FROM), VENDOR = uploaded payment records (TO). */
@@ -230,7 +254,7 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
     try {
       const saved = await api<InvoiceParty>("/api/invoices/parties", "POST", {
         id: edit.id, kind, name: edit.name ?? "", address: edit.address ?? "", contact: edit.contact ?? "", logo: edit.logo ?? null,
-        ...(kind === "sender" ? {} : { prefix: edit.prefix ?? "" }),
+        ...(kind === "sender" ? { layout: edit.layout ?? "classic" } : { prefix: edit.prefix ?? "" }),
       });
       await reload();
       onChange(saved.id);
@@ -299,6 +323,7 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
             <strong>{current.name}</strong>
             {current.address && <div>{current.address}</div>}
             {current.contact && <div>{current.contact}</div>}
+            {kind === "sender" && <div className="muted small">Layout: {DOC_LAYOUTS.find(l => l.id === current.layout)?.name ?? "Classic"}</div>}
           </div>
         </div>
       )}
@@ -310,6 +335,24 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
           {kind !== "sender" && (
             <Field label="Shortcut for numbers (e.g. IDMG → IDMG-001; blank = default numbering)">
               <input value={edit.prefix ?? ""} onChange={e => setEdit({ ...edit, prefix: cleanPrefix(e.target.value) })} maxLength={12} placeholder="IDMG" />
+            </Field>
+          )}
+          {kind === "sender" && (
+            <Field label="Document layout (every invoice and voucher this company issues)">
+              <div className="layout-pick">
+                <select value={edit.layout ?? "classic"} onChange={e => setEdit({ ...edit, layout: e.target.value as InvoiceParty["layout"] })} aria-label="Document layout">
+                  {DOC_LAYOUTS.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+                </select>
+                <span className="muted small">{DOC_LAYOUTS.find(l => l.id === (edit.layout ?? "classic"))?.hint}</span>
+                <span className="inline layout-samples">
+                  {(["from", "to"] as const).map(mode => (
+                    <button key={mode} type="button" className="link-btn"
+                      onClick={() => download(`/api/invoices/layout-preview?mode=${mode}&layout=${edit.layout ?? "classic"}${edit.id ? `&senderId=${edit.id}` : ""}`)}>
+                      Sample {mode === "from" ? "invoice" : "voucher"}
+                    </button>
+                  ))}
+                </span>
+              </div>
             </Field>
           )}
           <Field label="Logo (PNG or JPEG, up to 1 MB)">
@@ -427,11 +470,14 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
     if (!clients.some(p => p.id === clientId)) setClientId(clients[0]?.id ?? null);
     const ids = new Set(setup.wallets.map(w => w.id));
     const clientIds = new Set(clients.map(c => c.id));
-    const stale = (r: FromRow) => (r.walletId != null && !ids.has(r.walletId)) || (r.clientId != null && !clientIds.has(r.clientId));
+    const senderIds = new Set(senders.map(s => s.id));
+    const stale = (r: FromRow) => (r.walletId != null && !ids.has(r.walletId)) || (r.clientId != null && !clientIds.has(r.clientId))
+      || (r.senderId != null && !senderIds.has(r.senderId));
     setRows(rs => rs.some(stale) ? rs.map(r => (stale(r) ? {
       ...r,
       walletId: r.walletId != null && !ids.has(r.walletId) ? setup.wallets[0]?.id ?? null : r.walletId,
       clientId: r.clientId != null && !clientIds.has(r.clientId) ? null : r.clientId,
+      senderId: r.senderId != null && !senderIds.has(r.senderId) ? null : r.senderId,
     } : r)) : rs);
   }, [senders, clients, senderId, clientId, setup.wallets]);
 
@@ -447,13 +493,13 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
     try {
       const data = (await readFile(file)).replace(/^data:[^,]*,/u, "");
       const first = rows[0];
-      const r = await api<{ rows: FromRow[]; remembered: number; warnings: string[] }>("/api/invoices/parse-sales", "POST", {
+      const r = await api<{ rows: FromRow[]; remembered: number; rememberedIssuer: number; warnings: string[] }>("/api/invoices/parse-sales", "POST", {
         fileName: file.name, data, firstNumber, startDate: first?.date ?? "", step, description: first?.description ?? "", combine, clientId,
       });
       const defaultWallet = setup.wallets[0]?.id ?? null;
       setRows(r.rows.map(x => ({ ...x, walletId: x.walletId ?? defaultWallet })));
       setWarnings(r.warnings);
-      setSalesFile({ name: file.name, detail: `${r.rows.length} invoice${r.rows.length === 1 ? "" : "s"}${r.remembered ? ` · ${r.remembered} by remembered wallet` : ""}` });
+      setSalesFile({ name: file.name, detail: `${r.rows.length} invoice${r.rows.length === 1 ? "" : "s"}${r.remembered ? ` · ${r.remembered} by remembered wallet` : ""}${r.rememberedIssuer ? ` · ${r.rememberedIssuer} with remembered Our Company` : ""}` });
       await reload(); // new wallets from the sheet
       notify("ok", `${r.rows.length} invoice row${r.rows.length === 1 ? "" : "s"} loaded from ${file.name}.`);
     } catch (err) {
@@ -471,7 +517,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   }
 
   const next = (r: FromRow): FromRow => {
-    const { linkedTo: _l, lines: _x, ...rest } = r;
+    const { linkedTo: _l, senderLinked: _s, lines: _x, ...rest } = r;
     return { ...rest, date: isIsoDate(r.date) ? (step === "day" ? addDays(r.date, 1) : addMonths(r.date, 1)) : r.date };
   };
 
@@ -537,7 +583,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
         </p>
         <label className="check-row">
           <input type="checkbox" checked={combine} onChange={e => setCombine(e.target.checked)} />
-          <span>Payments on the same date — <b>one invoice per day</b> (one line per payment)</span>
+          <span>Same wallet, same date — <b>one invoice</b> (one line per payment); each wallet gets its own invoice</span>
         </label>
         <div className="inline wrap">
           <label className="btn secondary file-btn">
@@ -568,7 +614,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
         <div className="invoice-table">
           <table>
             <thead>
-              <tr><th>#</th><th>Bill To</th><th>Invoice Number</th><th>Date</th><th>Description</th><th>Amount (USD)</th><th>Payment Wallet</th><th /></tr>
+              <tr><th>#</th><th>Our Company</th><th>Bill To</th><th>Invoice Number</th><th>Date</th><th>Description</th><th>Amount (USD)</th><th>Payment Wallet</th><th /></tr>
             </thead>
             <tbody>
               {rows.map((r, i) => {
@@ -577,6 +623,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
                 return [
                 <tr key={i} className={multi ? "has-lines" : undefined}>
                   <td className="muted">{i + 1}</td>
+                  <td><IssuerCell senders={senders} pageId={senderId} value={r.senderId} linked={r.senderLinked} onChange={id => set(i, { senderId: id })} /></td>
                   <td>
                     <div className="party-cell">
                       <select value={r.clientId && r.clientId !== clientId ? r.clientId : ""} onChange={e => setClient(i, e.target.value ? Number(e.target.value) : null)}>
@@ -612,7 +659,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
                 multi && (
                   <tr key={`${i}-lines`} className="lines-row">
                     <td />
-                    <td colSpan={7}>
+                    <td colSpan={8}>
                       <LinesEditor lines={salesLines(r)} descriptions={descriptions} currency="USD" onDescription={(line, text) => setLine(i, line, text)} />
                     </td>
                   </tr>
@@ -621,7 +668,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
               })}
             </tbody>
             <tfoot>
-              <tr><td colSpan={5} className="right">TOTAL</td><td className="mono">USD {money(total)}</td><td colSpan={2} /></tr>
+              <tr><td colSpan={6} className="right">TOTAL</td><td className="mono">USD {money(total)}</td><td colSpan={2} /></tr>
             </tfoot>
           </table>
         </div>
@@ -866,8 +913,14 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
     if (!senders.some(p => p.id === companyId)) setCompanyId(senders[0]?.id ?? null);
     if (!vendors.some(p => p.id === vendorId)) setVendorId(vendors[0]?.id ?? null);
     const ids = new Set(vendors.map(v => v.id));
-    setDays(ds => ds.some(d => d.vendorId != null && !ids.has(d.vendorId))
-      ? ds.map(d => (d.vendorId != null && !ids.has(d.vendorId) ? { ...d, vendorId: null } : d)) : ds);
+    const senderIds = new Set(senders.map(s => s.id));
+    const stale = (d: Day) => (d.vendorId != null && !ids.has(d.vendorId)) || (d.companyId != null && !senderIds.has(d.companyId));
+    setDays(ds => ds.some(stale)
+      ? ds.map(d => (stale(d) ? {
+        ...d,
+        vendorId: d.vendorId != null && !ids.has(d.vendorId) ? null : d.vendorId,
+        companyId: d.companyId != null && !senderIds.has(d.companyId) ? null : d.companyId,
+      } : d)) : ds);
   }, [senders, vendors, companyId, vendorId]);
 
   async function run<T>(what: typeof busy, job: () => Promise<T>): Promise<T | undefined> {
@@ -921,14 +974,15 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   };
 
   const uploadPayments = (file: File) => run("payments", async () => {
-    const r = await api<{ days: Day[]; rows: number; remembered: number; warnings: string[] }>("/api/invoices/parse", "POST",
+    const r = await api<{ days: Day[]; rows: number; remembered: number; rememberedIssuer: number; warnings: string[] }>("/api/invoices/parse", "POST",
       { ...(await fileBody(file)), firstNumber, description: VOUCHER.description, vendorId });
     setDays(r.days.map(d => ({
       number: d.number, date: d.date, description: d.description, vendorId: d.vendorId, linkedTo: d.linkedTo ?? null, payments: d.payments,
+      companyId: d.companyId ?? null, companyLinked: d.companyLinked ?? null,
     })));
     const skipped = r.warnings.filter(w => w.startsWith("Row ")).length;
     setPaymentsFile({ name: file.name, detail: `${r.rows} payment${r.rows === 1 ? "" : "s"} → ${r.days.length} voucher${r.days.length === 1 ? "" : "s"}`
-      + `${r.remembered ? ` · ${r.remembered} by remembered wallet` : ""}${skipped ? ` · ${skipped} row${skipped === 1 ? "" : "s"} skipped` : ""}` });
+      + `${r.remembered ? ` · ${r.remembered} by remembered wallet` : ""}${r.rememberedIssuer ? ` · ${r.rememberedIssuer} with remembered Our Company` : ""}${skipped ? ` · ${skipped} row${skipped === 1 ? "" : "s"} skipped` : ""}` });
   });
 
   const setDay = (i: number, patch: Partial<Day>) => setDays(ds => ds.map((d, j) => (j === i ? { ...d, ...patch } : d)));
@@ -961,7 +1015,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
         const wallet = last.payments.find(p => p.wallet.trim())?.wallet ?? "";
         const amount = last.payments.length ? String(sum(last.payments.map(p => p.amount)) || "") : "";
         out.push({
-          number: "", description: last.description, vendorId: last.vendorId, payments: [{ wallet, amount }],
+          number: "", description: last.description, vendorId: last.vendorId, companyId: last.companyId ?? null, payments: [{ wallet, amount }],
           date: isIsoDate(last.date) ? (step === "day" ? addDays(last.date, 1) : addMonths(last.date, 1)) : last.date,
         });
       }
@@ -1041,7 +1095,8 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
         </div>
         <span className="muted small">
           Columns read: <b>Date</b> (or <b>Date(UTC)</b>), <b>Amount</b>, <b>Wallet Address</b> (or <b>Address</b>), and optionally <b>Description</b>. A wallet used before goes to the same vendor again and
-          continues that vendor&rsquo;s numbers; new wallets go to <b>Paid to</b>. One voucher per vendor per date.
+          continues that vendor&rsquo;s numbers; new wallets go to <b>Paid to</b>. One voucher per wallet per date. A wallet also keeps the
+          <b> Our Company</b> that issued its vouchers last time (change it per row; the change is remembered on Generate).
         </span>
       </Card>
 
@@ -1056,7 +1111,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
           <SetAllLines descriptions={setup.descriptions} initial={setup.lineDefault} count={extraLines} onApply={setAllLines} />
           <div className="invoice-table">
             <table>
-              <thead><tr><th>No.</th><th>Date</th><th>Paid To</th><th>Wallet</th><th>Description</th><th className="right">Amount ({VOUCHER.currency})</th><th /></tr></thead>
+              <thead><tr><th>No.</th><th>Date</th><th>Our Company</th><th>Paid To</th><th>Wallet</th><th>Description</th><th className="right">Amount ({VOUCHER.currency})</th><th /></tr></thead>
               <tbody>
                 {days.map((d, i) => {
                   const multi = d.payments.length > 1;
@@ -1065,6 +1120,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
                   <tr key={i} className={multi ? "has-lines" : undefined}>
                     <td><input value={d.number} maxLength={80} onChange={e => setDay(i, { number: e.target.value })} /></td>
                     <td><input type="date" value={d.date} onChange={e => setDay(i, { date: e.target.value })} /></td>
+                    <td><IssuerCell senders={senders} pageId={companyId} value={d.companyId} linked={d.companyLinked ?? undefined} onChange={id => setDay(i, { companyId: id })} /></td>
                     <td>
                       <select value={d.vendorId && d.vendorId !== vendorId ? d.vendorId : ""} onChange={e => setDayVendor(i, e.target.value ? Number(e.target.value) : null)}>
                         <option value="">{paidTo ? partyLabel(paidTo) : "— choose vendor —"}</option>
@@ -1100,7 +1156,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
                   multi && (
                     <tr key={`${i}-lines`} className="lines-row">
                       <td />
-                      <td colSpan={6}>
+                      <td colSpan={7}>
                         <LinesEditor lines={dayLines(d)} descriptions={setup.descriptions} currency={VOUCHER.currency} onDescription={(line, text) => setLine(i, line, text)} />
                       </td>
                     </tr>
@@ -1108,10 +1164,10 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
                   ];
                 })}
                 {days.length === 0 && (
-                  <tr><td colSpan={7} className="muted empty-row">No vouchers yet — upload a payments file above, or click ＋ Add row.</td></tr>
+                  <tr><td colSpan={8} className="muted empty-row">No vouchers yet — upload a payments file above, or click ＋ Add row.</td></tr>
                 )}
               </tbody>
-              <tfoot><tr><td colSpan={5} className="right">TOTAL</td><td className="mono right">{money(grand)}</td><td /></tr></tfoot>
+              <tfoot><tr><td colSpan={6} className="right">TOTAL</td><td className="mono right">{money(grand)}</td><td /></tr></tfoot>
             </table>
           </div>
           <div className="inline wrap">

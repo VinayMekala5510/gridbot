@@ -575,3 +575,8 @@ tr.has-lines > td { border-bottom: none; }
 .line-from { font-size: .8em; white-space: nowrap; color: var(--muted); }
 .line-from.file { color: var(--accent, #2563eb); }
 .line-from.wallet { color: #0f766e; }
+
+/* Document layout picker (Our Company profile) */
+.layout-pick { display: flex; flex-direction: column; gap: 6px; }
+.layout-pick select { max-width: 280px; }
+.layout-samples { gap: 12px; }

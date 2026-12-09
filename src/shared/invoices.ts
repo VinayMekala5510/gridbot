@@ -24,8 +24,59 @@ export interface InvoiceParty {
   prefix: string;
   /** PNG/JPEG data URL, or null (no logo: only the name is shown). */
   logo: string | null;
+  /** Page design of the documents this company issues (Our Company profiles). */
+  layout: DocLayout;
   createdAt: number;
 }
+
+/** Page designs for generated documents; each issuing company uses one: "classic" or "m01" … "m50". */
+export type DocLayout = "classic" | `m${string}`;
+
+/** The design axes the 50 models are combined from. */
+export const HEADER_STYLES = ["Classic Split", "Full-Width Dark Banner", "Centered Minimal", "Left Vertical Sidebar Strip", "Right-Aligned Executive Block"] as const;
+export const DETAIL_STYLES = ["Two-Column Side-by-Side", "Horizontal Summary Strip", "Top-Right Bordered Grid Box"] as const;
+export const TABLE_STYLES = ["Colored Header Grid", "Borderless Horizontal Dividers", "Alternating Shaded Rows + Detached Total Card", "Thick Left-Accent Boxed Table"] as const;
+export const TYPE_FAMILIES = [
+  { name: "Serif", fonts: ["Georgia", "Times New Roman"] },
+  { name: "Sans-Serif", fonts: ["Calibri", "Segoe UI", "Arial"] },
+  { name: "Modern Clean", fonts: ["Verdana", "Tahoma"] },
+] as const;
+export const WALLET_STYLES = ["Bottom Callout Card", "Inline Footer Bar", "Side Summary Box"] as const;
+
+export const MODEL_COUNT = 50;
+
+/** Indexes into the style lists above, plus the font picked from the family. */
+export interface LayoutSpec { header: number; details: number; table: number; family: number; font: string; wallet: number }
+
+/**
+ * Model n (1–50) → its combination. Header, details and table cycle with periods 5, 3 and 4, so the
+ * first 60 combinations are all different; typography and wallet styles step more slowly.
+ */
+export function layoutSpec(id: DocLayout): LayoutSpec | null {
+  const m = /^m(\d{2})$/u.exec(id);
+  if (!m) return null;
+  const i = Number(m[1]) - 1;
+  if (i < 0 || i >= MODEL_COUNT) return null;
+  const family = Math.floor(i / 4) % TYPE_FAMILIES.length;
+  const fonts = TYPE_FAMILIES[family].fonts;
+  return { header: i % 5, details: i % 3, table: i % 4, family, font: fonts[Math.floor(i / 12) % fonts.length], wallet: Math.floor(i / 3) % 3 };
+}
+
+const modelId = (n: number) => `m${String(n).padStart(2, "0")}` as DocLayout;
+
+export const DOC_LAYOUTS: { id: DocLayout; name: string; hint: string }[] = [
+  { id: "classic", name: "Classic (current design)", hint: "Logo and name left, big title right; two-column details; coloured table header; wallet card at the bottom. Calibri." },
+  ...Array.from({ length: MODEL_COUNT }, (_, k) => {
+    const id = modelId(k + 1);
+    const s = layoutSpec(id)!;
+    return {
+      id, name: `Model ${String(k + 1).padStart(2, "0")}`,
+      hint: `${HEADER_STYLES[s.header]} header · ${DETAIL_STYLES[s.details]} details · ${TABLE_STYLES[s.table]} · ${s.font} (${TYPE_FAMILIES[s.family].name}) · Wallet: ${WALLET_STYLES[s.wallet]}`,
+    };
+  }),
+];
+
+export const isDocLayout = (v: unknown): v is DocLayout => typeof v === "string" && (v === "classic" || layoutSpec(v as DocLayout) !== null);
 
 export interface InvoiceWallet {
   id: number;
@@ -93,6 +144,10 @@ export interface FromRow {
   clientId?: number | null;
   /** Client this row's wallet was linked to before the upload (null = a new wallet). Display only. */
   linkedTo?: number | null;
+  /** Our Company issuing this invoice; null/missing = the Our Company chosen at the top of the page. */
+  senderId?: number | null;
+  /** Our Company this row's wallet was remembered with before the upload (null = none). Display only. */
+  senderLinked?: number | null;
 }
 
 /** One payment of a TO-mode day. */
@@ -115,6 +170,10 @@ export interface DayRecord {
   payments: DayPayment[];
   /** Vendor these wallets were linked to before the upload (null = new wallets). Display only. */
   linkedTo?: number | null;
+  /** Our Company issuing this voucher; null/missing = the Our Company chosen on the page. */
+  companyId?: number | null;
+  /** Our Company these wallets were remembered with before the upload (null = none). Display only. */
+  companyLinked?: number | null;
 }
 
 /** Descriptions of each line: line 1 = the document's description (default Advertising Services), lines 2+ their own. */
@@ -133,9 +192,12 @@ export interface InvoiceSetup {
   lineDefault: string;
 }
 
-/** A saved Wallet Address → client (SALES) or vendor (VENDOR) link. */
+/**
+ * A saved Wallet Address → party link: client (SALES Bill To), vendor (VENDOR Paid To), or the Our Company that
+ * issued that wallet's documents (co-sales = SALES invoices, co-vendor = VENDOR vouchers).
+ */
 export interface WalletLink {
-  kind: "client" | "vendor";
+  kind: "client" | "vendor" | "co-sales" | "co-vendor";
   wallet: string;
   partyId: number;
   /** Kept so the link still finds the party after it is deleted and uploaded again under the same name. */
