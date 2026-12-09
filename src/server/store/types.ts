@@ -196,6 +196,10 @@ export interface Store {
   listInvoices(limit: number): Promise<InvoiceHistoryRow[]>;
   getInvoiceFile(id: number): Promise<{ fileName: string; docx: Buffer } | null>;
   listInvoiceFiles(batchId: string): Promise<{ fileName: string; docx: Buffer }[]>;
+  /** Deletes one generated document (history row and its file). Returns false when it did not exist. */
+  deleteInvoice(id: number): Promise<boolean>;
+  /** Deletes every generated document. Returns how many. */
+  deleteAllInvoices(): Promise<number>;
   /** Every document number issued in one mode (for the shortcut counters). */
   listInvoiceNumbers(mode: InvoiceMode): Promise<string[]>;
   listWalletLinks(kind: WalletLink["kind"]): Promise<WalletLink[]>;

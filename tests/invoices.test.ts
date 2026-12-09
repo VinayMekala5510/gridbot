@@ -379,3 +379,31 @@ test("exchange export headers: Date(UTC), Amount (not Converstion Amt), Address"
   assert.deepEqual(both, [{ date: "2026-12-01", amount: "5", wallet: "WalletCol" }]);
   assert.throws(() => rowsToPayments(readCsv("When,Amount\n1,2")), /"Date" or "Date\(UTC\)" or "Date \(UTC\)"/u);
 });
+
+test("deleting history keeps profiles, wallets, links and number sequences", async () => {
+  const inv = new InvoiceService(new MemoryStore());
+  const setup = await inv.setup();
+  await inv.importParties("vendor", "v.csv", b64("Company Name,Shortcut\nIdlemine Gaming Company,IDMG\n"));
+  const [idmg] = (await inv.setup()).parties.vendor;
+  const gen = (number: string) => inv.generateTo({
+    companyId: setup.parties.sender[0].id, vendorId: idmg.id, title: "Payment Voucher", currency: "USDT",
+    days: [{ number, date: "2026-12-01", description: "x", vendorId: null, payments: [{ wallet: "W1", amount: "5" }] }],
+  });
+  const a = await gen("IDMG-001");
+  await gen("IDMG-002");
+  await inv.deleteInvoice(a.invoices[0].id);
+  assert.deepEqual((await inv.history()).map(h => h.number), ["IDMG-002"]);
+  await assert.rejects(inv.deleteInvoice(a.invoices[0].id), /not found/u);
+  assert.equal(await inv.clearHistory(), 1);
+  assert.deepEqual(await inv.history(), []);
+  const after = await inv.setup();
+  assert.equal(after.parties.vendor.length, 1);
+  assert.equal(after.parties.sender.length, 1);
+  assert.equal(after.wallets.length, 1);
+  // Numbering continues at 003, the wallet is still linked, and old numbers stay used.
+  assert.deepEqual(after.counters.to, { IDMG: 3 });
+  const parsed = await inv.parseUpload("p.csv", b64("Date,Amount,Wallet Address\n05-01-2027,9,W1\n"), "", "", null);
+  assert.deepEqual(parsed.days.map(d => [d.number, d.vendorId]), [["IDMG-003", idmg.id]]);
+  await assert.rejects(gen("IDMG-001"), /IDMG-001 was already issued — the next free number for Idlemine Gaming Company is IDMG-003/u);
+  assert.equal((await gen("IDMG-003")).invoices[0].number, "IDMG-003");
+});

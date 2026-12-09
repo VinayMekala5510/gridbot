@@ -298,6 +298,11 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
       try {
         if (method === "GET" && path === "/api/invoices") return send(res, 200, { invoices: await inv.history() }), true;
         if (method === "GET" && path === "/api/invoices/setup") return send(res, 200, await inv.setup()), true;
+        if (method === "DELETE" && path === "/api/invoices/history") return send(res, 200, { removed: await inv.clearHistory() }), true;
+        if (method === "DELETE" && (m = path.match(/^\/api\/invoices\/(\d+)$/u))) {
+          await inv.deleteInvoice(Number(m[1]));
+          return send(res, 200, { ok: true }), true;
+        }
         if (method === "GET" && path === "/api/invoices/sample.xlsx") {
           return sendFile(res, "payments-sample.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", await inv.sample()), true;
         }

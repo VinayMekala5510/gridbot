@@ -72,6 +72,12 @@ export class MemoryStore implements Store {
   async listInvoiceFiles(batchId: string) {
     return this.invoices.filter(x => x.batchId === batchId).map(i => ({ fileName: i.fileName, docx: i.docx }));
   }
+  async deleteInvoice(id: number) {
+    const before = this.invoices.length;
+    this.invoices = this.invoices.filter(x => x.id !== id);
+    return this.invoices.length < before;
+  }
+  async deleteAllInvoices() { const n = this.invoices.length; this.invoices = []; return n; }
   async listInvoiceNumbers(mode: InvoiceMode) { return this.invoices.filter(x => x.mode === mode).map(x => x.number); }
   walletLinks: WalletLink[] = [];
   async listWalletLinks(kind: WalletLink["kind"]) { return this.walletLinks.filter(l => l.kind === kind).map(l => ({ ...l })); }

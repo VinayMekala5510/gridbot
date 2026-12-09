@@ -112,7 +112,7 @@ export function Invoices({ notify }: { notify: Notify }) {
       {!setup ? <p className="muted">Loading…</p>
         : mode === "from" ? <FromMode setup={setup} reload={reload} notify={notify} />
           : <ToMode setup={setup} reload={reload} notify={notify} />}
-      <HistoryTable history={history} />
+      <HistoryTable history={history} reload={reload} notify={notify} />
     </div>
   );
 }
@@ -894,15 +894,51 @@ function walletSummary(payments: DayPayment[]): string {
 
 /* ───────────────────────── History ───────────────────────── */
 
-function HistoryTable({ history }: { history: InvoiceHistoryRow[] }) {
+function HistoryTable({ history, reload, notify }: { history: InvoiceHistoryRow[]; reload: () => Promise<void>; notify: Notify }) {
   const [filter, setFilter] = useState<"all" | InvoiceMode>("all");
+  const [busy, setBusy] = useState(false);
   const rows = filter === "all" ? history : history.filter(h => h.mode === filter);
+  const KEPT = "Saved companies, vendors, payment wallets and number sequences are not affected.";
+
+  async function run(job: () => Promise<string>) {
+    setBusy(true);
+    try {
+      const msg = await job();
+      await reload();
+      notify("ok", msg);
+    } catch (err) {
+      notify("error", (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const removeOne = (h: InvoiceHistoryRow) => {
+    if (!window.confirm(`Delete ${MODE_LABEL[h.mode]} ${h.number} (${h.billTo || "—"}, ${money(h.total)}) and its .docx file?\n\nThis cannot be undone. ${KEPT}`)) return;
+    void run(async () => { await api(`/api/invoices/${h.id}`, "DELETE"); return `Deleted ${h.number}.`; });
+  };
+
+  const removeAll = () => {
+    if (!window.confirm(`Delete ALL ${history.length} records from Invoice History, with their .docx files?\n\nThis cannot be undone. ${KEPT}`)) return;
+    void run(async () => {
+      const r = await api<{ removed: number }>("/api/invoices/history", "DELETE");
+      return `Invoice History cleared (${r.removed} deleted).`;
+    });
+  };
+
   return (
     <Card title="Invoice History" icon="☰" className="invoice-history">
-      <div className="seg fit">
-        {(["all", "from", "to"] as const).map(f => (
-          <button key={f} type="button" className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>{f === "all" ? "All" : MODE_LABEL[f]}</button>
-        ))}
+      <div className="inline wrap">
+        <div className="seg fit">
+          {(["all", "from", "to"] as const).map(f => (
+            <button key={f} type="button" className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>{f === "all" ? "All" : MODE_LABEL[f]}</button>
+          ))}
+        </div>
+        {history.length > 0 && (
+          <button type="button" className="btn danger small push-right" disabled={busy} onClick={removeAll}>
+            🗑 Delete all ({history.length})
+          </button>
+        )}
       </div>
       {rows.length === 0 ? <p className="muted">No invoices yet.</p> : (
         <div className="alerts-table">
@@ -920,7 +956,13 @@ function HistoryTable({ history }: { history: InvoiceHistoryRow[] }) {
                   <td>{h.billTo || "—"}</td>
                   <td className="mono">{money(h.total)}</td>
                   <td className="muted">{timeAgo(h.createdAt, Date.now())}</td>
-                  <td><button type="button" className="btn ghost small" onClick={() => download(`/api/invoices/${h.id}/file`)}>Download</button></td>
+                  <td>
+                    <div className="inline nowrap">
+                      <button type="button" className="btn ghost small" onClick={() => download(`/api/invoices/${h.id}/file`)}>Download</button>
+                      <button type="button" className="btn ghost small danger-text" title="Delete this record" aria-label={`Delete ${h.number}`}
+                        disabled={busy} onClick={() => removeOne(h)}>🗑 Delete</button>
+                    </div>
+                  </td>
                 </tr>
               ))}
             </tbody>

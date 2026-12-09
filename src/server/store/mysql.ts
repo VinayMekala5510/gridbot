@@ -607,6 +607,14 @@ export class MysqlStore implements Store {
     const [rows] = await this.pool.execute<Row[]>("SELECT file_name, docx FROM invoices WHERE id = ?", [id]);
     return rows[0] ? { fileName: String(rows[0].file_name), docx: rows[0].docx as Buffer } : null;
   }
+  async deleteInvoice(id: number) {
+    const [res] = await this.pool.execute<ResultSetHeader>("DELETE FROM invoices WHERE id = ?", [id]);
+    return res.affectedRows > 0;
+  }
+  async deleteAllInvoices() {
+    const [res] = await this.pool.execute<ResultSetHeader>("DELETE FROM invoices");
+    return res.affectedRows;
+  }
   async listInvoiceNumbers(mode: InvoiceMode) {
     const [rows] = await this.pool.execute<Row[]>("SELECT number FROM invoices WHERE mode = ?", [mode]);
     return rows.map(r => String(r.number));

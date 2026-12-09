@@ -14,6 +14,16 @@ import type { SalesFill } from "./sheet";
 
 export class InvoiceError extends Error {}
 
+/** app_settings key holding the shortcut counters kept when history is deleted. */
+const COUNTERS_SETTING = "invoice_counters";
+
+/** Highest next counter per shortcut from two lists. */
+const mergeCounters = (a: Record<string, number>, b: Record<string, number>) => {
+  const out = { ...a };
+  for (const [k, v] of Object.entries(b)) if (typeof v === "number" && v > (out[k] ?? 0)) out[k] = v;
+  return out;
+};
+
 /** Shortcut of a party id (null = the page's default party). */
 const partyPrefix = (parties: InvoiceParty[], fallbackId: number | null) => (id: number | null) =>
   parties.find(p => p.id === (id ?? fallbackId))?.prefix ?? "";
@@ -69,7 +79,34 @@ export class InvoiceService {
 
   /** Next number per shortcut, continuing from every document already generated in that mode. */
   async counters(mode: InvoiceMode): Promise<Record<string, number>> {
-    return nextCounters(await this.store.listInvoiceNumbers(mode));
+    return mergeCounters(nextCounters(await this.store.listInvoiceNumbers(mode)), (await this.savedCounters())[mode]);
+  }
+
+  /** Counters kept when history is deleted, so a shortcut sequence never starts again at -001. */
+  private async savedCounters(): Promise<Record<InvoiceMode, Record<string, number>>> {
+    try {
+      const raw = JSON.parse((await this.store.getSetting(COUNTERS_SETTING)) ?? "{}");
+      return { from: raw.from ?? {}, to: raw.to ?? {} };
+    } catch {
+      return { from: {}, to: {} };
+    }
+  }
+
+  /** Stores the current counters of both modes before documents are deleted. */
+  private async keepCounters(): Promise<void> {
+    await this.store.setSetting(COUNTERS_SETTING, JSON.stringify({ from: await this.counters("from"), to: await this.counters("to") }));
+  }
+
+  /** Deletes one generated document. Profiles, wallets, wallet links and number sequences are kept. */
+  async deleteInvoice(id: number): Promise<void> {
+    await this.keepCounters();
+    if (!(await this.store.deleteInvoice(id))) throw new InvoiceError("Invoice not found");
+  }
+
+  /** Deletes every generated document. Profiles, wallets, wallet links and number sequences are kept. */
+  async clearHistory(): Promise<number> {
+    await this.keepCounters();
+    return this.store.deleteAllInvoices();
   }
 
   /**
@@ -103,9 +140,12 @@ export class InvoiceService {
     const prefixed = rows.filter(r => r.party.prefix);
     if (!prefixed.length) return;
     const issued = new Set((await this.store.listInvoiceNumbers(mode)).map(n => n.trim().toUpperCase()));
-    const next = nextCounters([...issued]);
+    const next = await this.counters(mode);
+    const kept = (await this.savedCounters())[mode];
     for (const r of prefixed) {
-      if (issued.has(r.number.toUpperCase())) {
+      const m = /^([A-Za-z0-9]+)-(\d+)$/u.exec(r.number.trim());
+      const usedBefore = !!m && m[1].toUpperCase() === r.party.prefix && Number(m[2]) < (kept[r.party.prefix] ?? 1);
+      if (issued.has(r.number.toUpperCase()) || usedBefore) {
         throw new InvoiceError(`${r.number} was already issued — the next free number for ${r.party.name} is ${prefixNumber(r.party.prefix, next[r.party.prefix] ?? 1)}`);
       }
     }
