@@ -456,3 +456,27 @@ test("descriptions list and line rule: line 1 Advertising Services, lines 2+ pic
   const one = await inv.generateFrom({ ...req, rows: [{ number: "X-1", date: "2026-12-05", description: " ", amount: "9", walletId: null }] });
   assert.equal(one.invoices[0].description, "Advertising Services");
 });
+
+test("lines 2+ default: filled on upload in both modes, must be a saved description", async () => {
+  const inv = new InvoiceService(new MemoryStore());
+  const b64 = (s: string) => Buffer.from(s).toString("base64");
+  await inv.importDescriptions("d.csv", b64("Description\nHosting Services\nSEO Services\n"));
+  await assert.rejects(inv.setLineDefault("Something Else"), /not in the Descriptions list/u);
+  assert.equal(await inv.setLineDefault("SEO Services"), "SEO Services");
+  assert.equal((await inv.setup()).lineDefault, "SEO Services");
+  const sheet = "Date,Amount,Wallet Address\n01-12-2026,100,WA\n01-12-2026,50,WB\n01-12-2026,25,WA\n";
+  const parsed = await inv.parseUpload("p.csv", b64(sheet), "PV-0001", "Advertising Services", null);
+  assert.deepEqual(parsed.days[0].payments.map(p => p.description), [undefined, "SEO Services", "SEO Services"]);
+  const sales = await inv.parseSales("s.csv", b64(sheet), { firstNumber: "INV-0001", startDate: "", step: "day", description: "", combine: true });
+  assert.deepEqual(sales.rows[0].lines!.map(l => l.description), ["Advertising Services", "SEO Services", "SEO Services"]);
+  // Ready to generate without picking anything.
+  const setup = await inv.setup();
+  const gen = await inv.generateFrom({ senderId: setup.parties.sender[0].id, clientId: setup.parties.client[0].id, rows: sales.rows });
+  assert.equal(gen.invoices[0].total, "175");
+  // Deleting the default description clears it.
+  const seo = setup.descriptions.find(d => d.text === "SEO Services")!;
+  await inv.removeDescriptions([seo.id]);
+  assert.equal((await inv.setup()).lineDefault, "");
+  const after = await inv.parseUpload("p.csv", b64(sheet), "PV-0001", "Advertising Services", null);
+  assert.deepEqual(after.days[0].payments.map(p => p.description), [undefined, "", ""]);
+});

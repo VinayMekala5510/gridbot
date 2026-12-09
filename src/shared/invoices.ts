@@ -115,6 +115,8 @@ export interface InvoiceSetup {
   counters: Record<InvoiceMode, Record<string, number>>;
   /** Uploaded descriptions for lines 2+, in upload order. */
   descriptions: InvoiceDescription[];
+  /** Description filled into lines 2+ on upload (one of `descriptions`); "" = left for the user to choose. */
+  lineDefault: string;
 }
 
 /** A saved Wallet Address → client (SALES) or vendor (VENDOR) link. */

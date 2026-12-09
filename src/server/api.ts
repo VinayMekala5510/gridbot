@@ -121,6 +121,7 @@ const salesUploadSchema = z.object({
   clientId: z.number().int().positive().nullable().default(null),
 });
 const descriptionsImportSchema = z.object({ fileName: z.string().max(200), data: z.string().max(INVOICE_BODY) });
+const lineDefaultSchema = z.object({ text: z.string().max(500) });
 const descriptionsRemoveSchema = z.object({ ids: z.array(z.number().int().positive()).max(2000) });
 const removePartiesSchema = z.object({ kind: z.enum(["sender", "client", "vendor"]), ids: z.array(z.number().int().positive()).max(1000) });
 const importSchema = z.object({
@@ -318,6 +319,9 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
         }
         if (method === "POST" && path === "/api/invoices/descriptions/remove") {
           return send(res, 200, { removed: await inv.removeDescriptions(parse(descriptionsRemoveSchema, await readJson(req)).ids) }), true;
+        }
+        if (method === "POST" && path === "/api/invoices/descriptions/default") {
+          return send(res, 200, { lineDefault: await inv.setLineDefault(parse(lineDefaultSchema, await readJson(req)).text) }), true;
         }
         if (method === "DELETE" && path === "/api/invoices/descriptions") {
           return send(res, 200, { removed: await inv.removeDescriptions(null) }), true;

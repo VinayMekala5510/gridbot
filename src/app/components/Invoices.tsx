@@ -492,6 +492,9 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   })));
   const salesLines = (r: FromRow): InvoiceLine[] => (r.lines ?? []).map((l, k) => (k === 0 ? { ...l, description: r.description } : l));
   const missing = missingLines(rows.filter(r => (r.lines?.length ?? 0) > 1).map(salesLines));
+  const extraLines = rows.reduce((n, r) => n + Math.max(0, (r.lines?.length ?? 0) - 1), 0);
+  const setAllLines = (text: string) => setRows(rs => rs.map(r => ((r.lines?.length ?? 0) > 1
+    ? { ...r, lines: r.lines!.map((l, k) => (k ? { ...l, description: text } : l)) } : r)));
   const setClient = (i: number, id: number | null) => setRows(rs => renumber(rs.map((r, j) => (j === i ? { ...r, clientId: id } : r))));
   const changeBillTo = (id: number) => { setClientId(id); setRows(rs => renumber(rs, id)); };
   const changeFirst = (v: string) => { setFirstNumber(v); setRows(rs => renumber(rs, clientId, v)); };
@@ -530,7 +533,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
           <b>Date</b> (or <b>Date(UTC)</b>), <b>Amount</b>, <b>Wallet Address</b> (or <b>Payment Wallet</b> / <b>Address</b>). A wallet used before is billed to the
           same client again and continues that client&rsquo;s numbers (e.g. IDMG-003 after IDMG-002); a new wallet goes to the{" "}
           <b>Bill To</b> selected above ({defaultClient?.name ?? "—"}). Line 1 is &ldquo;{DEFAULT_DESCRIPTION}&rdquo;; with several
-          payments on a date, each payment is its own line and you pick lines 2+ from <b>Descriptions</b>.
+          payments on a date, each payment is its own line and lines 2+ get the default from <b>Descriptions</b>.
         </p>
         <label className="check-row">
           <input type="checkbox" checked={combine} onChange={e => setCombine(e.target.checked)} />
@@ -552,9 +555,10 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
           </ul>
         )}
       </Card>
-      <DescriptionsCard descriptions={descriptions} reload={reload} notify={notify} />
+      <DescriptionsCard descriptions={descriptions} lineDefault={setup.lineDefault} reload={reload} notify={notify} />
       <Card title={`Invoices (${rows.length})`} icon="▤" className="wide">
         <DescriptionOptions descriptions={descriptions} />
+        <SetAllLines descriptions={descriptions} initial={setup.lineDefault} count={extraLines} onApply={setAllLines} />
         <div className="inline invoice-tools">
           <span className="field-label">New rows add</span>
           <StepToggle step={step} setStep={setStep} />
@@ -652,7 +656,9 @@ function DescriptionOptions({ descriptions }: { descriptions: InvoiceDescription
 const missingLines = (lists: { description?: string }[][]) => lists.reduce((n, ls) => n + ls.slice(1).filter(l => !(l.description ?? "").trim()).length, 0);
 
 /** Descriptions Excel: upload (only the "Description" column), View list, Clear all, file chip with ×. */
-function DescriptionsCard({ descriptions, reload, notify }: { descriptions: InvoiceDescription[]; reload: () => Promise<void>; notify: Notify }) {
+function DescriptionsCard({ descriptions, lineDefault, reload, notify }: {
+  descriptions: InvoiceDescription[]; lineDefault: string; reload: () => Promise<void>; notify: Notify;
+}) {
   const [file, setFile] = useState<Uploaded | null>(null);
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -692,6 +698,12 @@ function DescriptionsCard({ descriptions, reload, notify }: { descriptions: Invo
     await reload();
   });
 
+  const changeDefault = (text: string) => run(async () => {
+    await api("/api/invoices/descriptions/default", "POST", { text });
+    await reload();
+    notify("ok", text ? `New uploads fill lines 2+ with "${text}".` : "Lines 2+ are left for you to choose.");
+  });
+
   const clearAll = () => {
     if (!window.confirm(`Delete all ${descriptions.length} saved descriptions? Generated documents are not changed.`)) return;
     void run(async () => {
@@ -710,8 +722,16 @@ function DescriptionsCard({ descriptions, reload, notify }: { descriptions: Invo
       </div>
       <span className="muted small">
         Excel (.xlsx) or CSV with a <b>Description</b> column. Line 1 of every invoice and voucher is &ldquo;{DEFAULT_DESCRIPTION}&rdquo;;
-        when a date has several payments, you pick lines 2, 3… from this list in the table below.
+        when a date has several payments, lines 2, 3… get the default below (change any line in the table).
       </span>
+      {descriptions.length > 0 && (
+        <Field label="Lines 2+ default (filled on upload)">
+          <select value={lineDefault} disabled={busy} onChange={e => void changeDefault(e.target.value)}>
+            <option value="">— none (choose each line) —</option>
+            {descriptions.map(d => <option key={d.id} value={d.text}>{d.text}</option>)}
+          </select>
+        </Field>
+      )}
       <div className="inline wrap vendor-count">
         <span><b>{descriptions.length}</b> description{descriptions.length === 1 ? "" : "s"} saved</span>
         {descriptions.length > 0 && (
@@ -735,6 +755,25 @@ function DescriptionsCard({ descriptions, reload, notify }: { descriptions: Invo
   );
 }
 
+/** "Set all lines 2+ to [description] [Apply]" above the preview table. */
+function SetAllLines({ descriptions, initial, count, onApply }: {
+  descriptions: InvoiceDescription[]; initial: string; count: number; onApply: (text: string) => void;
+}) {
+  const [text, setText] = useState(initial);
+  useEffect(() => { if (initial) setText(initial); }, [initial]);
+  if (!count) return null;
+  return (
+    <div className="inline wrap set-all-lines">
+      <span className="field-label">Set all lines 2+ ({count}) to</span>
+      <select value={text} onChange={e => setText(e.target.value)} aria-label="Description for all lines 2+">
+        <option value="">{descriptions.length ? "Choose description…" : "Upload a Descriptions list first"}</option>
+        {descriptions.map(d => <option key={d.id} value={d.text}>{d.text}</option>)}
+      </select>
+      <button type="button" className="btn secondary small" disabled={!text} onClick={() => onApply(text)}>Apply to all</button>
+    </div>
+  );
+}
+
 /** Lines of one invoice / voucher: line 1 typed (default Advertising Services), lines 2+ picked from the Descriptions list. */
 function LinesEditor({ lines, descriptions, currency, onDescription }: {
   lines: InvoiceLine[];
@@ -748,7 +787,6 @@ function LinesEditor({ lines, descriptions, currency, onDescription }: {
       <thead><tr><th>Line</th><th>Wallet</th><th>Description</th><th className="right">Amount ({currency})</th></tr></thead>
       <tbody>
         {lines.map((l, j) => {
-          const used = new Set(lines.filter((_, k) => k !== j).map(x => x.description));
           const options = descriptions.map(d => d.text);
           if (l.description && !options.includes(l.description)) options.unshift(l.description);
           return (
@@ -762,7 +800,7 @@ function LinesEditor({ lines, descriptions, currency, onDescription }: {
                 ) : (
                   <select className="wide-input" value={l.description} aria-label={`Line ${j + 1} description`} onChange={e => onDescription(j, e.target.value)}>
                     <option value="">{descriptions.length ? "Choose description…" : "Upload a Descriptions list first"}</option>
-                    {options.map(t => <option key={t} value={t}>{t}{used.has(t) ? "  (used above)" : ""}</option>)}
+                    {options.map(t => <option key={t} value={t}>{t}</option>)}
                   </select>
                 )}
               </td>
@@ -900,6 +938,9 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
     : { ...d, payments: d.payments.map((p, k) => (k === line ? { ...p, description: text } : p)) })));
   const dayLines = (d: Day): InvoiceLine[] => d.payments.map((p, k) => ({ wallet: p.wallet, amount: p.amount, description: k === 0 ? d.description : p.description ?? "" }));
   const missing = missingLines(days.filter(d => d.payments.length > 1).map(dayLines));
+  const extraLines = days.reduce((n, d) => n + Math.max(0, d.payments.length - 1), 0);
+  const setAllLines = (text: string) => setDays(ds => ds.map(d => (d.payments.length > 1
+    ? { ...d, payments: d.payments.map((p, k) => (k ? { ...p, description: text } : p)) } : d)));
   const setPayment = (i: number, patch: Partial<DayPayment>) =>
     setDays(ds => ds.map((d, j) => (j === i ? { ...d, payments: [{ ...(d.payments[0] ?? { wallet: "", amount: "" }), ...patch }] } : d)));
 
@@ -985,7 +1026,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
         )}
       </Card>
 
-      <DescriptionsCard descriptions={setup.descriptions} reload={reload} notify={notify} />
+      <DescriptionsCard descriptions={setup.descriptions} lineDefault={setup.lineDefault} reload={reload} notify={notify} />
 
       <Card title="Upload Payments File" icon="③">
         <div className="inline wrap">
@@ -1008,6 +1049,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
             <input className="number-start" value={firstNumber} maxLength={80} onChange={e => changeFirst(e.target.value)} />
           </div>
           <DescriptionOptions descriptions={setup.descriptions} />
+          <SetAllLines descriptions={setup.descriptions} initial={setup.lineDefault} count={extraLines} onApply={setAllLines} />
           <div className="invoice-table">
             <table>
               <thead><tr><th>No.</th><th>Date</th><th>Paid To</th><th>Wallet</th><th>Description</th><th className="right">Amount ({VOUCHER.currency})</th><th /></tr></thead>

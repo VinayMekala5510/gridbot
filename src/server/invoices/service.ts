@@ -16,6 +16,8 @@ export class InvoiceError extends Error {}
 
 /** app_settings key holding the shortcut counters kept when history is deleted. */
 const COUNTERS_SETTING = "invoice_counters";
+/** app_settings key holding the description filled into lines 2+ on upload. */
+const LINE_DEFAULT_SETTING = "invoice_line_default";
 
 /** Highest next counter per shortcut from two lists. */
 const mergeCounters = (a: Record<string, number>, b: Record<string, number>) => {
@@ -75,7 +77,23 @@ export class InvoiceService {
       wallets: await this.store.listInvoiceWallets(),
       counters: { from: await this.counters("from"), to: await this.counters("to") },
       descriptions: await this.store.listInvoiceDescriptions(),
+      lineDefault: await this.lineDefault(),
     };
+  }
+
+  /** The chosen default for lines 2+ ("" when none, or when it is no longer in the list). */
+  async lineDefault(): Promise<string> {
+    const text = (await this.store.getSetting(LINE_DEFAULT_SETTING)) ?? "";
+    if (!text) return "";
+    return (await this.store.listInvoiceDescriptions()).some(d => d.text === text) ? text : "";
+  }
+
+  /** Sets the default for lines 2+; it must be one of the saved descriptions ("" clears it). */
+  async setLineDefault(text: string): Promise<string> {
+    const t = text.trim();
+    if (t && !(await this.store.listInvoiceDescriptions()).some(d => d.text === t)) throw new InvoiceError(`"${t}" is not in the Descriptions list`);
+    await this.store.setSetting(LINE_DEFAULT_SETTING, t || null);
+    return t;
   }
 
   /** Descriptions list upload: new texts are saved (ignoring case); returns the ids of every text in the file. */
@@ -101,8 +119,10 @@ export class InvoiceService {
   }
 
   /** Deletes saved descriptions (all when ids is null). Generated documents are not changed. */
-  removeDescriptions(ids: number[] | null) {
-    return this.store.deleteInvoiceDescriptions(ids);
+  async removeDescriptions(ids: number[] | null) {
+    const removed = await this.store.deleteInvoiceDescriptions(ids);
+    if (!(await this.lineDefault())) await this.store.setSetting(LINE_DEFAULT_SETTING, null);
+    return removed;
   }
 
   /** Next number per shortcut, continuing from every document already generated in that mode. */
@@ -237,12 +257,13 @@ export class InvoiceService {
     const vendors = await this.store.listInvoiceParties("vendor");
     const linked = await this.links("vendor", vendors);
     // A remembered wallet goes to its vendor; new wallets go to "Paid to" (vendorId null = follow the page choice).
+    const fill = await this.lineDefault();
     const groups = groupByDate(rows, "", description.trim() || "Advertising Services", w => String(linked.get(w.trim())?.id ?? ""));
     const ids = groups.map(g => (g.key ? Number(g.key) : null));
     const numbers = numberRows(ids, partyPrefix(vendors, vendorId), await this.counters("to"), firstNumber);
     const days = groups.map(({ key: _k, ...g }, i) => ({
       ...g, number: numbers[i], vendorId: ids[i], linkedTo: ids[i], total: dayTotal(g), wallets: dayWallets(g),
-      payments: g.payments.map((p, j) => ({ ...p, description: j === 0 ? undefined : "" })),
+      payments: g.payments.map((p, j) => ({ ...p, description: j === 0 ? undefined : fill })),
     }));
     return { days, rows: rows.length, remembered: days.filter(d => d.linkedTo).length, warnings };
   }
@@ -262,6 +283,7 @@ export class InvoiceService {
     const clients = await this.store.listInvoiceParties("client");
     const linked = await this.links("client", clients);
     const keyOf = (w: string) => String(linked.get(w.trim())?.id ?? "");
+    const lineFill = await this.lineDefault();
     const { rows, warnings } = await this.sheet(async () => rowsToSales(await readTable(fileName, data), fill, fill.combine ?? false, keyOf));
     const ids = rows.map(r => (r.key ? Number(r.key) : null));
     const numbers = numberRows(ids, partyPrefix(clients, fill.clientId ?? null), await this.counters("from"), fill.firstNumber.trim() || "INV-0001");
@@ -283,7 +305,7 @@ export class InvoiceService {
       const i = out.length;
       out.push({
         number: numbers[i], date: r.date, description: r.description, amount: r.amount, walletId, clientId: ids[i], linkedTo: ids[i],
-        ...(r.lines ? { lines: r.lines.map((l, j) => ({ description: j === 0 ? r.description : "", amount: l.amount, wallet: l.wallet })) } : {}),
+        ...(r.lines ? { lines: r.lines.map((l, j) => ({ description: j === 0 ? r.description : lineFill, amount: l.amount, wallet: l.wallet })) } : {}),
       });
     }
     if (addedWallets) warnings.unshift(`Saved ${addedWallets} new payment wallet${addedWallets === 1 ? "" : "s"} from the sheet.`);
