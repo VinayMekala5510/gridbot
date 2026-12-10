@@ -88,10 +88,10 @@ const lines = (text: string, t: Theme, o: { size?: number; color?: string } = {}
     .map(s => para([run(s, t, { size: o.size ?? 18, color: o.color ?? t.muted })], { after: 0 }));
 
 /** Solid colour bar across the content width. */
-const bar = (t: Theme, height = 240) => table([new TableRow({
+const bar = (t: Theme, height = 240, W = CONTENT) => table([new TableRow({
   height: { value: height, rule: "exact" },
-  children: [cell([new Paragraph({ children: [] })], CONTENT, { fill: t.accent, margins: { top: 0, bottom: 0, left: 0, right: 0 } })],
-})], [CONTENT]);
+  children: [cell([new Paragraph({ children: [] })], W, { fill: t.accent, margins: { top: 0, bottom: 0, left: 0, right: 0 } })],
+})], [W]);
 
 /** Header row: logo (only when one is uploaded) | name, address, contact | big title. Without a logo the name starts at the left edge. */
 function header(party: InvoiceParty, title: string, t: Theme): Table {
@@ -202,15 +202,25 @@ function classicBody(inv: FromInvoice, t: Theme, W: number): (Paragraph | Table)
 }
 
 /**
- * Classic invoice inside an uploaded letterhead: the title and classic content, W twips wide, in the
- * letterhead's own fonts (its header, logo, colours and footer come from the letterhead itself).
+ * The full Classic invoice for the body of an uploaded letterhead, W twips wide: orange bar, INVOICE title,
+ * Bill To / Invoice Details, line table with orange header row and TOTAL, payment wallet card
+ * and an orange thank-you band. The issuer's logo and details come from the letterhead's own header and footer.
  */
 export async function letterheadBodyDocx(inv: FromInvoice, W: number): Promise<Buffer> {
-  const t: Theme = { ...ORANGE, font: "" };
+  const t = ORANGE;
+  // The letterhead's header already names the company: the title row is just INVOICE (number and date follow below).
+  const title = para([run("INVOICE", t, { bold: true, size: 52, color: t.accent })], { align: AlignmentType.RIGHT, after: 0 });
+  const thanks = table([new TableRow({ children: [cell([
+    para([run(`Thank you for your business${inv.sender.contact ? `  ·  ${inv.sender.contact}` : ""}`, t, { bold: true, size: 18, color: "FFFFFF" })], { align: AlignmentType.CENTER, after: 0 }),
+  ], W, { fill: t.accent, margins: { top: 80, bottom: 80, left: 120, right: 120 } })] })], [W]);
   return Packer.toBuffer(new Document({ sections: [{ children: [
-    para([run("INVOICE", t, { bold: true, size: 40, color: t.accent })], { align: AlignmentType.RIGHT, after: 120 }),
+    bar(t, 160, W),
+    spacer(160),
+    title,
     divider(t),
     ...classicBody(inv, t, W),
+    spacer(360),
+    thanks,
   ] }] }));
 }
 

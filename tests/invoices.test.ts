@@ -6,6 +6,7 @@ import {
   addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, MODEL_PALETTES, modelPalette, nextCounters, numberRows, parseDocLayout, prefixNumber,
 } from "../src/shared/invoices";
 import { dayRecordDocx, fromInvoiceDocx } from "../src/server/invoices/docx";
+import { fillLetterhead } from "../src/server/invoices/letterhead";
 import { InvoiceError, InvoiceService } from "../src/server/invoices/service";
 import {
   dayTotal, dayWallets, groupByDate, parseAmount, parseDate, readCsv, readTable, readUpload, rowsToParties, rowsToPayments, rowsToSales,
@@ -757,4 +758,35 @@ test("Classic letterhead: Classic invoices are filled into the uploaded .docx; o
   assert.deepEqual((await inv.setup()).letterheads, {});
   const plain = await inv.layoutPreview("from", "classic", sender.id);
   assert.ok(!(await (await JSZip.loadAsync(plain.docx)).file("word/document.xml")!.async("string")).includes("Letterhead body line"));
+});
+
+test("Classic letterhead: the full orange Classic body is kept even when the letterhead's own styles would restyle it", async () => {
+  // A letterhead whose Normal style is justified with big spacing and whose default table style draws a black grid.
+  const lz = await JSZip.loadAsync(await sampleLetterhead());
+  const styles = await lz.file("word/styles.xml")!.async("string");
+  lz.file("word/styles.xml", styles.replace("</w:styles>",
+    `<w:style w:type="table" w:default="1" w:styleId="BlackGrid"><w:name w:val="Black Grid"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="12" w:color="000000"/><w:insideH w:val="single" w:sz="12" w:color="000000"/></w:tblBorders></w:tblPr></w:style></w:styles>`));
+  const template = await lz.generateAsync({ type: "nodebuffer" });
+  const header = await lz.file(/word\/header\d*\.xml/u)[0].async("string");
+
+  const party = { id: 1, kind: "sender" as const, name: "STRING FINTECH HK LTD.", address: "HK", contact: "info@stringfintech.com", prefix: "", logo: null, layout: "classic" as const, createdAt: 0 };
+  const out = await fillLetterhead(template, {
+    sender: party, client: { ...party, id: 2, kind: "client", name: "7searchppc", address: "CA" }, number: "7SP-001", date: "2026-12-01", amount: "175",
+    lines: [{ description: "Advertising Services", amount: "125" }, { description: "Line 2", amount: "50" }], wallet: { label: "SOL", address: "WalletXYZ" },
+  });
+  const z = await JSZip.loadAsync(out);
+  const xml = await z.file("word/document.xml")!.async("string");
+  const outStyles = await z.file("word/styles.xml")!.async("string");
+  // Header untouched; invoice styles added once; every invoice paragraph and table uses them.
+  assert.equal(await z.file(/word\/header\d*\.xml/u)[0].async("string"), header);
+  assert.equal((outStyles.match(/w:styleId="GridbotInvoice"/gu) ?? []).length, 1);
+  assert.ok(outStyles.includes('w:styleId="GridbotInvoiceTable"') && outStyles.includes('w:styleId="BlackGrid"'));
+  const body = xml.slice(xml.indexOf("Letterhead body line"));
+  assert.equal((body.match(/<w:tbl>/gu) ?? []).length, (body.match(/<w:tblStyle w:val="GridbotInvoiceTable"\/>/gu) ?? []).length);
+  assert.equal((body.match(/<w:p>/gu) ?? []).length - 0, (body.match(/<w:pStyle w:val="GridbotInvoice"\/>/gu) ?? []).length);
+  // The Classic look: orange bar, title, coloured header row, tinted TOTAL row, wallet card, thank-you band.
+  for (const s of ['w:fill="F97316"', 'w:fill="FFF7ED"', 'w:color w:val="FFFFFF"', "INVOICE", "BILL TO", "INVOICE DETAILS", "DESCRIPTION", "TOTAL", "USD 175.00", "PAYMENT WALLET", "WalletXYZ", "Thank you for your business"]) {
+    assert.ok(xml.includes(s), s);
+  }
+  assert.ok((xml.match(/w:fill="F97316"/gu) ?? []).length >= 4, "bar, two header cells and the thank-you band are orange");
 });
