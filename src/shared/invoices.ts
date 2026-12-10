@@ -228,6 +228,8 @@ export interface InvoiceSetup {
   lineDefault: string;
   /** The last company list uploaded per kind (kept across reloads until it is removed). */
   lists: Partial<Record<InvoicePartyKind, UploadedList>>;
+  /** Our Company id → file name of its uploaded letterhead (.docx); Classic invoices are filled into it. */
+  letterheads: Record<number, string>;
 }
 
 /** An uploaded company list: its file name, import counts and the profiles it saved that still exist. */

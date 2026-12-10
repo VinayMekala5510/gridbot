@@ -94,6 +94,7 @@ const partySchema = z.object({
 const layoutPreviewSchema = z.object({
   mode: z.enum(["from", "to"]), layout: z.string().max(10).refine(isDocLayout, "unknown document layout"), senderId: z.coerce.number().int().positive().optional(),
 });
+const letterheadSchema = z.object({ fileName: z.string().min(1).max(200), data: z.string().min(1).max(8 * 1024 * 1024) });
 const walletSchema = z.object({ id: z.number().int().positive().optional(), label: z.string().max(40), address: z.string().max(200) });
 const fromSchema = z.object({
   mode: z.literal("from"),
@@ -364,6 +365,14 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
         if (method === "POST" && path === "/api/invoices/parse-sales") {
           const { fileName, data, ...fill } = parse(salesUploadSchema, await readJson(req, INVOICE_BODY));
           return send(res, 200, await inv.parseSales(fileName, data, fill)), true;
+        }
+        if ((method === "POST" || method === "DELETE") && (m = path.match(/^\/api\/invoices\/parties\/(\d+)\/letterhead$/u))) {
+          if (method === "DELETE") {
+            await inv.removeLetterhead(Number(m[1]));
+            return send(res, 200, { ok: true }), true;
+          }
+          const body = parse(letterheadSchema, await readJson(req, INVOICE_BODY));
+          return send(res, 200, await inv.saveLetterhead(Number(m[1]), body.fileName, body.data)), true;
         }
         if (method === "POST" && path === "/api/invoices/parties/import") {
           const body = parse(importSchema, await readJson(req, INVOICE_BODY));

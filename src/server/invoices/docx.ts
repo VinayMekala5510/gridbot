@@ -62,7 +62,7 @@ function logoRun(logo: Logo, maxW: number, maxH: number): ImageRun {
 // ── Building blocks ────────────────────────────────────────────────────
 
 const run = (text: string, t: Theme, o: { bold?: boolean; size?: number; color?: string; font?: string; italics?: boolean } = {}) =>
-  new TextRun({ text, bold: o.bold, italics: o.italics, size: o.size ?? 20, color: o.color ?? t.text, font: o.font ?? t.font });
+  new TextRun({ text, bold: o.bold, italics: o.italics, size: o.size ?? 20, color: o.color ?? t.text, font: o.font ?? (t.font || undefined) });
 
 const para = (children: TextRun[] | ImageRun[], o: { align?: (typeof AlignmentType)[keyof typeof AlignmentType]; after?: number; before?: number } = {}) =>
   new Paragraph({ children, alignment: o.align, spacing: { after: o.after ?? 40, before: o.before ?? 0 } });
@@ -122,8 +122,8 @@ const divider = (t: Theme) => new Paragraph({
 const label = (text: string, t: Theme) => para([run(text, t, { bold: true, size: 18, color: t.accent })], { after: 60 });
 
 /** Two columns: left block | right list of "Label: value" lines. */
-function twoBlocks(leftLabel: string, left: Paragraph[], rightLabel: string, right: [string, string][], t: Theme): Table {
-  const w = [CONTENT / 2, CONTENT / 2];
+function twoBlocks(leftLabel: string, left: Paragraph[], rightLabel: string, right: [string, string][], t: Theme, W = CONTENT): Table {
+  const w = [Math.round(W / 2), W - Math.round(W / 2)];
   return table([new TableRow({
     children: [
       cell([label(leftLabel, t), ...left], w[0], { margins: { top: 0, bottom: 0, left: 0, right: 200 } }),
@@ -167,11 +167,9 @@ export interface FromInvoice {
   wallet: { label: string; address: string } | null;
 }
 
-export async function fromInvoiceDocx(inv: FromInvoice): Promise<Buffer> {
-  const spec = layoutSpec(inv.sender.layout ?? "classic");
-  if (spec) return modelDocx(spec, fromModel(inv), { ...ORANGE, accent: MODEL_PALETTES[spec.palette].accent, soft: MODEL_PALETTES[spec.palette].soft });
-  const t = ORANGE;
-  const w = [CONTENT - 3000, 3000];
+/** Classic invoice content below the issuer block (Bill To + details, lines, total, wallet), W twips wide. */
+function classicBody(inv: FromInvoice, t: Theme, W: number): (Paragraph | Table)[] {
+  const w = [W - 3000, 3000];
   const head = (text: string, align: (typeof AlignmentType)[keyof typeof AlignmentType]) =>
     para([run(text, t, { bold: true, size: 18, color: "FFFFFF" })], { align, after: 0 });
   const items = table([
@@ -191,19 +189,41 @@ export async function fromInvoiceDocx(inv: FromInvoice): Promise<Buffer> {
   const walletBox = inv.wallet ? [spacer(300), table([new TableRow({ children: [cell([
     label("PAYMENT WALLET", t),
     para([run(`${inv.wallet.label} :  `, t, { bold: true, size: 20 }), run(inv.wallet.address, t, { size: 20, font: "Consolas" })], { after: 0 }),
-  ], CONTENT, { fill: t.soft, borders: allBorders(t.accent, 12), margins: { top: 160, bottom: 160, left: 240, right: 240 } })] })], [CONTENT])] : [];
+  ], W, { fill: t.soft, borders: allBorders(t.accent, 12), margins: { top: 160, bottom: 160, left: 240, right: 240 } })] })], [W])] : [];
 
+  return [
+    twoBlocks("BILL TO", [para([run(inv.client.name, t, { bold: true, size: 22 })], { after: 40 }), ...lines(inv.client.address, t, { size: 20 }),
+      ...(inv.client.contact ? [para([run(inv.client.contact, t, { size: 20, color: t.muted })], { after: 0 })] : [])],
+    "INVOICE DETAILS", [["Invoice No:", inv.number], ["Date:", displayDate(inv.date)]], t, W),
+    spacer(300),
+    items,
+    ...walletBox,
+  ];
+}
+
+/**
+ * Classic invoice inside an uploaded letterhead: the title and classic content, W twips wide, in the
+ * letterhead's own fonts (its header, logo, colours and footer come from the letterhead itself).
+ */
+export async function letterheadBodyDocx(inv: FromInvoice, W: number): Promise<Buffer> {
+  const t: Theme = { ...ORANGE, font: "" };
+  return Packer.toBuffer(new Document({ sections: [{ children: [
+    para([run("INVOICE", t, { bold: true, size: 40, color: t.accent })], { align: AlignmentType.RIGHT, after: 120 }),
+    divider(t),
+    ...classicBody(inv, t, W),
+  ] }] }));
+}
+
+export async function fromInvoiceDocx(inv: FromInvoice): Promise<Buffer> {
+  const spec = layoutSpec(inv.sender.layout ?? "classic");
+  if (spec) return modelDocx(spec, fromModel(inv), { ...ORANGE, accent: MODEL_PALETTES[spec.palette].accent, soft: MODEL_PALETTES[spec.palette].soft });
+  const t = ORANGE;
   const doc = document(t, [
     bar(t),
     spacer(160),
     header(inv.sender, "INVOICE", t),
     divider(t),
-    twoBlocks("BILL TO", [para([run(inv.client.name, t, { bold: true, size: 22 })], { after: 40 }), ...lines(inv.client.address, t, { size: 20 }),
-      ...(inv.client.contact ? [para([run(inv.client.contact, t, { size: 20, color: t.muted })], { after: 0 })] : [])],
-    "INVOICE DETAILS", [["Invoice No:", inv.number], ["Date:", displayDate(inv.date)]], t),
-    spacer(300),
-    items,
-    ...walletBox,
+    ...classicBody(inv, t, CONTENT),
   ], `Thank you for your business${inv.sender.contact ? `  ·  ${inv.sender.contact}` : ""}`);
   return Packer.toBuffer(doc);
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import JSZip from "jszip";
+import { Document, Footer, Header, Packer, Paragraph, TextRun } from "docx";
 import {
   addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, MODEL_PALETTES, modelPalette, nextCounters, numberRows, parseDocLayout, prefixNumber,
 } from "../src/shared/invoices";
@@ -701,4 +702,59 @@ test("uploaded company lists are kept for the × after a reload; removing them c
   lists = (await inv.setup()).lists;
   assert.equal(lists.sender, undefined);
   assert.ok(lists.client);
+});
+
+/** A letterhead like the user's: header + footer text, a line in the body, its own margins. */
+async function sampleLetterhead(): Promise<Buffer> {
+  return Packer.toBuffer(new Document({ sections: [{
+    properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 1800, bottom: 1440, left: 1134, right: 1134 } } },
+    headers: { default: new Header({ children: [new Paragraph({ children: [new TextRun({ text: "LETTERHEAD HEADER", color: "E85D04" })] })] }) },
+    footers: { default: new Footer({ children: [new Paragraph({ children: [new TextRun("LETTERHEAD FOOTER")] })] }) },
+    children: [new Paragraph({ children: [new TextRun("Letterhead body line")] })],
+  }] }));
+}
+
+test("Classic letterhead: Classic invoices are filled into the uploaded .docx; other models and removal use the built-in design", async () => {
+  const inv = new InvoiceService(oneClientStore());
+  const setup = await inv.setup();
+  const sender = setup.parties.sender[0];
+  const client = setup.parties.client[0];
+  assert.deepEqual(setup.letterheads, {});
+  await assert.rejects(inv.saveLetterhead(sender.id, "lh.pdf", b64("x")), /\.docx/u);
+  await assert.rejects(inv.saveLetterhead(sender.id, "lh.docx", Buffer.from("not a zip").toString("base64")), /Word \.docx/u);
+  await assert.rejects(inv.saveLetterhead(client.id, "lh.docx", (await sampleLetterhead()).toString("base64")), InvoiceError);
+  assert.deepEqual(await inv.saveLetterhead(sender.id, "C:\\fakepath\\String Letterhead.docx", (await sampleLetterhead()).toString("base64")), { fileName: "String Letterhead.docx" });
+  assert.deepEqual((await inv.setup()).letterheads, { [sender.id]: "String Letterhead.docx" });
+
+  const row = { number: "LH-1", date: "2026-12-01", description: "Advertising Services", amount: "125.5", walletId: setup.wallets[0].id };
+  const out = await inv.generateFrom({ senderId: sender.id, clientId: client.id, rows: [row] });
+  assert.equal(out.invoices[0].fileName, `Invoice_LH-1_${client.name.replace(/[^A-Za-z0-9._-]+/gu, "_")}_2026-12-01.docx`);
+  const zip = await JSZip.loadAsync((await inv.file(out.invoices[0].id)).docx);
+  const xml = await zip.file("word/document.xml")!.async("string");
+  const text = xml.replace(/<[^>]+>/gu, "");
+  for (const s of ["Letterhead body line", "INVOICE", "BILL TO", client.name, "LH-1", "Advertising Services", "125.50", "PAYMENT WALLET", setup.wallets[0].address]) {
+    assert.ok(text.includes(s), s);
+  }
+  assert.ok(text.indexOf("Letterhead body line") < text.indexOf("BILL TO"), "invoice comes after the letterhead's own body");
+  assert.ok(/<w:pgMar[^>]*w:left="1134"/u.test(xml), "the letterhead's margins are kept");
+  assert.equal((xml.match(/<w:body>/gu) ?? []).length, 1);
+  assert.equal((xml.match(/<w:sectPr/gu) ?? []).length, 1);
+  const parts = Object.keys(zip.files).join(" ");
+  assert.ok((await zip.file(/word\/header\d*\.xml/u)[0].async("string")).includes("LETTERHEAD HEADER"), parts);
+  assert.ok((await zip.file(/word\/footer\d*\.xml/u)[0].async("string")).includes("LETTERHEAD FOOTER"));
+  // Tables fit the letterhead's text width (11906 − 2 × 1134).
+  assert.ok(xml.includes('w:w="9638"'), "full-width tables use the letterhead's width");
+
+  // Another model ignores the letterhead; the preview sample uses it for Classic.
+  await inv.saveParty({ id: sender.id, kind: "sender", name: sender.name, address: sender.address, contact: sender.contact, layout: "m03" });
+  const m3 = await inv.generateFrom({ senderId: sender.id, clientId: client.id, rows: [{ ...row, number: "LH-2" }] });
+  const m3xml = await (await JSZip.loadAsync((await inv.file(m3.invoices[0].id)).docx)).file("word/document.xml")!.async("string");
+  assert.ok(!m3xml.includes("Letterhead body line"));
+  const sample = await inv.layoutPreview("from", "classic", sender.id);
+  assert.ok((await (await JSZip.loadAsync(sample.docx)).file("word/document.xml")!.async("string")).includes("Letterhead body line"));
+
+  await inv.removeLetterhead(sender.id);
+  assert.deepEqual((await inv.setup()).letterheads, {});
+  const plain = await inv.layoutPreview("from", "classic", sender.id);
+  assert.ok(!(await (await JSZip.loadAsync(plain.docx)).file("word/document.xml")!.async("string")).includes("Letterhead body line"));
 });
