@@ -501,6 +501,13 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .wallet-row { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
 .wallet-row code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
 .wallet-label { font-weight: 700; }
+.wallet-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wallet-pick select { flex: 1 1 220px; min-width: 0; }
+.wallet-full { font-size: 12px; overflow-wrap: anywhere; color: var(--muted); }
+.pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.pager-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.pager-buttons .btn { min-width: 34px; }
+.pager-gap { padding: 0 4px; color: var(--muted); }
 .invoice-tools { align-items: center; flex-wrap: wrap; }
 .invoice-table { overflow-x: auto; }
 .invoice-table table { width: 100%; border-collapse: collapse; font-size: 13px; }

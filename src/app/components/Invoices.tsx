@@ -448,13 +448,16 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
 function WalletManager({ wallets, reload, notify }: { wallets: InvoiceWallet[]; reload: () => Promise<void>; notify: Notify }) {
   const [edit, setEdit] = useState<Partial<InvoiceWallet> | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pick, setPick] = useState<number | null>(null);
+  const current = wallets.find(w => w.id === pick) ?? wallets[0] ?? null;
 
   async function save() {
     if (!edit) return;
     setBusy(true);
     try {
-      await api("/api/invoices/wallets", "POST", { id: edit.id, label: edit.label ?? "", address: edit.address ?? "" });
+      const saved = await api<{ id?: number }>("/api/invoices/wallets", "POST", { id: edit.id, label: edit.label ?? "", address: edit.address ?? "" });
       await reload();
+      if (saved?.id) setPick(saved.id);
       setEdit(null);
       notify("ok", "Wallet saved.");
     } catch (err) {
@@ -469,6 +472,7 @@ function WalletManager({ wallets, reload, notify }: { wallets: InvoiceWallet[]; 
     try {
       await api(`/api/invoices/wallets/${w.id}`, "DELETE");
       await reload();
+      setPick(null);
     } catch (err) {
       notify("error", (err as Error).message);
     }
@@ -476,16 +480,19 @@ function WalletManager({ wallets, reload, notify }: { wallets: InvoiceWallet[]; 
 
   return (
     <div className="stack">
-      <span className="field-label">Payment wallets</span>
-      {wallets.map(w => (
-        <div key={w.id} className="wallet-row">
-          <span className="wallet-label">{w.label}</span>
-          <code>{w.address}</code>
-          <button type="button" className="btn ghost small" onClick={() => setEdit({ ...w })}>Edit</button>
-          <button type="button" className="btn ghost small" onClick={() => void remove(w)}>Remove</button>
-        </div>
-      ))}
-      {edit ? (
+      <span className="field-label">Payment wallets ({wallets.length})</span>
+      <div className="wallet-pick">
+        {wallets.length > 0 ? (
+          <select aria-label="Payment wallet" value={current?.id ?? ""} onChange={e => setPick(Number(e.target.value))}>
+            {wallets.map(w => <option key={w.id} value={w.id}>{w.label} — {w.address}</option>)}
+          </select>
+        ) : <span className="muted small">No wallets saved yet.</span>}
+        {current && <button type="button" className="btn ghost small" disabled={busy || !!edit} onClick={() => setEdit({ ...current })}>Edit</button>}
+        {current && <button type="button" className="btn ghost small danger-text" disabled={busy || !!edit} onClick={() => void remove(current)}>Remove</button>}
+        {!edit && <button type="button" className="btn secondary small" onClick={() => setEdit({ label: "", address: "" })}>＋ Add wallet</button>}
+      </div>
+      {current && <code className="wallet-full">{current.label}: {current.address}</code>}
+      {edit && (
         <div className="party-edit">
           <div className="row2">
             <Field label="Network / coin"><input value={edit.label ?? ""} placeholder="SOL" onChange={e => setEdit({ ...edit, label: e.target.value })} maxLength={40} /></Field>
@@ -496,7 +503,7 @@ function WalletManager({ wallets, reload, notify }: { wallets: InvoiceWallet[]; 
             <button type="button" className="btn ghost" disabled={busy} onClick={() => setEdit(null)}>Cancel</button>
           </div>
         </div>
-      ) : <button type="button" className="btn secondary small fit" onClick={() => setEdit({ label: "", address: "" })}>＋ Add wallet</button>}
+      )}
     </div>
   );
 }
@@ -1268,10 +1275,45 @@ function walletSummary(payments: DayPayment[]): string {
 
 /* ───────────────────────── History ───────────────────────── */
 
+const HISTORY_PAGE = 15;
+
+/** Page numbers to show: first, last, and two either side of the current page; null = "…". */
+export function pageList(page: number, pages: number): (number | null)[] {
+  const out: (number | null)[] = [];
+  for (let p = 1; p <= pages; p++) {
+    if (p === 1 || p === pages || Math.abs(p - page) <= 2) out.push(p);
+    else if (out[out.length - 1] !== null) out.push(null);
+  }
+  return out;
+}
+
+function Pager({ page, pages, total, onPage }: { page: number; pages: number; total: number; onPage: (p: number) => void }) {
+  const from = (page - 1) * HISTORY_PAGE + 1;
+  const to = Math.min(total, page * HISTORY_PAGE);
+  return (
+    <div className="pager">
+      <span className="muted small">Showing {from}–{to} of {total}</span>
+      {pages > 1 && (
+        <div className="pager-buttons">
+          <button type="button" className="btn ghost small" disabled={page <= 1} onClick={() => onPage(page - 1)}>‹ Previous</button>
+          {pageList(page, pages).map((p, i) => p === null
+            ? <span key={`gap${i}`} className="pager-gap">…</span>
+            : <button key={p} type="button" className={`btn small ${p === page ? "primary" : "ghost"}`} aria-current={p === page ? "page" : undefined} onClick={() => onPage(p)}>{p}</button>)}
+          <button type="button" className="btn ghost small" disabled={page >= pages} onClick={() => onPage(page + 1)}>Next ›</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function HistoryTable({ history, reload, notify }: { history: InvoiceHistoryRow[]; reload: () => Promise<void>; notify: Notify }) {
   const [filter, setFilter] = useState<"all" | InvoiceMode>("all");
   const [busy, setBusy] = useState(false);
-  const rows = filter === "all" ? history : history.filter(h => h.mode === filter);
+  const [page, setPage] = useState(1);
+  const all = filter === "all" ? history : history.filter(h => h.mode === filter);
+  const pages = Math.max(1, Math.ceil(all.length / HISTORY_PAGE));
+  const at = Math.min(page, pages);
+  const rows = all.slice((at - 1) * HISTORY_PAGE, at * HISTORY_PAGE);
   const KEPT = "Saved companies, vendors, payment wallets and number sequences are not affected.";
 
   async function run(job: () => Promise<string>) {
@@ -1305,7 +1347,7 @@ function HistoryTable({ history, reload, notify }: { history: InvoiceHistoryRow[
       <div className="inline wrap">
         <div className="seg fit">
           {(["all", "from", "to"] as const).map(f => (
-            <button key={f} type="button" className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>{f === "all" ? "All" : MODE_LABEL[f]}</button>
+            <button key={f} type="button" className={filter === f ? "on" : ""} onClick={() => { setFilter(f); setPage(1); }}>{f === "all" ? "All" : MODE_LABEL[f]}</button>
           ))}
         </div>
         {history.length > 0 && (
@@ -1343,6 +1385,7 @@ function HistoryTable({ history, reload, notify }: { history: InvoiceHistoryRow[
           </table>
         </div>
       )}
+      {all.length > 0 && <Pager page={at} pages={pages} total={all.length} onPage={setPage} />}
     </Card>
   );
 }
