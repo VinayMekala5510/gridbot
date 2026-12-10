@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import JSZip from "jszip";
 import {
-  addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, nextCounters, numberRows, parseDocLayout, prefixNumber,
+  addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, MODEL_PALETTES, modelPalette, nextCounters, numberRows, parseDocLayout, prefixNumber,
 } from "../src/shared/invoices";
 import { dayRecordDocx, fromInvoiceDocx } from "../src/server/invoices/docx";
 import { InvoiceError, InvoiceService } from "../src/server/invoices/service";
@@ -545,6 +545,12 @@ test("document layouts: Classic + Model 01–50, all different, chosen per Our C
   }
   assert.deepEqual([...new Set(specs.map(s => s.font))].sort(), ["Arial", "Calibri", "Georgia", "Segoe UI", "Tahoma", "Times New Roman", "Verdana"]);
   assert.equal(layoutSpec("m51" as never), null);
+  // Colours: all 10 palettes used, 5 models each; neighbouring models differ; Classic stays orange.
+  assert.equal(new Set(specs.map(s => s.palette)).size, MODEL_PALETTES.length);
+  for (let p = 0; p < MODEL_PALETTES.length; p++) assert.equal(specs.filter(s => s.palette === p).length, 5);
+  specs.slice(1).forEach((s, k) => assert.notEqual(s.palette, specs[k].palette, `m${k + 2} vs m${k + 1}`));
+  assert.equal(new Set(specs.map(s => `${s.header}-${s.palette}`)).size > 10, true, "colours are not tied to headers");
+  assert.equal(modelPalette("classic").accent, "F97316");
 
   const inv = new InvoiceService(new MemoryStore());
   const setup = await inv.setup();
@@ -568,6 +574,10 @@ test("document layouts: Classic + Model 01–50, all different, chosen per Our C
       const font = layoutSpec(id)?.font ?? "Calibri";
       assert.ok((await zip.file("word/styles.xml")!.async("string")).includes(font), `${id}: font ${font}`);
       assert.ok(!/<\/w:tbl><\/w:tc>/u.test(xml), `${id}/${mode}: a table cell ends with a table`);
+      // SALES uses the model's palette; VENDOR stays teal.
+      const colour = mode === "from" ? modelPalette(id).accent : "0F766E";
+      assert.ok(xml.includes(colour), `${id}/${mode}: colour ${colour}`);
+      if (mode === "from" && id !== "classic") assert.ok(!xml.includes("F97316"), `${id}: no orange left`);
     }
   }
 

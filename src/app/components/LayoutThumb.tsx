@@ -3,7 +3,7 @@ import { DETAIL_STYLES, HEADER_STYLES, layoutSpec, TABLE_STYLES, WALLET_STYLES }
 import type { DocLayout, LayoutSpec } from "../../shared/invoices";
 
 /** Classic drawn with the same parts: split header, two columns, coloured grid, bottom wallet card, Calibri. */
-const CLASSIC: LayoutSpec = { header: 0, details: 0, table: 0, family: 1, font: "Calibri", wallet: 0 };
+const CLASSIC: LayoutSpec = { header: 0, details: 0, table: 0, family: 1, font: "Calibri", wallet: 0, palette: 0 };
 
 const W = 120, H = 170, M = 8;
 const DARK = "#1E293B", GREY = "#CBD5E1", LIGHT = "#F1F5F9", SHADE = "#E5E7EB";
@@ -109,7 +109,7 @@ function walletCard(kind: number, x: number, y: number, w: number, accent: strin
  * A small drawing of a document model (header, details, line table, wallet position) with its font,
  * drawn from the same parts the .docx builder uses.
  */
-export function LayoutThumb({ layout, accent = "#F97316", soft = "#FFF7ED" }: { layout: DocLayout; accent?: string; soft?: string }) {
+export function LayoutThumb({ layout, accent = "#F97316", soft = "#FFF7ED", colorName }: { layout: DocLayout; accent?: string; soft?: string; colorName?: string }) {
   const spec = layoutSpec(layout) ?? CLASSIC;
   const strip = spec.header === 3;
   const x = strip ? M + 12 : M, w = W - M - x;
@@ -120,6 +120,7 @@ export function LayoutThumb({ layout, accent = "#F97316", soft = "#FFF7ED" }: { 
   const t = lineTable(spec.table, x, tableY, w, accent, soft);
   const parts = [
     `${HEADER_STYLES[spec.header]} header`, `${DETAIL_STYLES[spec.details]} details`, TABLE_STYLES[spec.table], `Wallet: ${WALLET_STYLES[spec.wallet]}`,
+    ...(colorName ? [`Colour: ${colorName}`] : []),
   ];
   return (
     <figure className="layout-thumb" aria-label={`Preview: ${parts.join(", ")}, ${spec.font} font`}>

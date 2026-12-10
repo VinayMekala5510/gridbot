@@ -2,7 +2,7 @@
 import { LayoutThumb } from "./LayoutThumb";
 import { useCallback, useEffect, useState } from "react";
 import {
-  addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, DOC_LAYOUTS, displayDate, isIsoDate, money, numberRows,
+  addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, DOC_LAYOUTS, displayDate, isIsoDate, modelPalette, money, numberRows,
 } from "@/shared/invoices";
 import type {
   DayPayment, DocLayout, FromRow, InvoiceDescription, InvoiceLine, LineSource, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet,
@@ -232,8 +232,18 @@ function BulkImport({ kind, reload, notify, onDone, onImported }: {
   );
 }
 
-/** Colours of the layout drawings: SALES orange, VENDOR teal (as on the documents). */
-const THUMB_COLORS = { from: { accent: "#F97316", soft: "#FFF7ED" }, to: { accent: "#0F766E", soft: "#F0FDFA" } } as const;
+/** Colours of the layout drawings, as on the documents: SALES uses the model's palette, VENDOR teal. */
+function thumbColors(mode: InvoiceMode, layout: DocLayout): { accent: string; soft: string; colorName?: string } {
+  if (mode === "to") return { accent: "#0F766E", soft: "#F0FDFA" };
+  const p = modelPalette(layout);
+  return { accent: `#${p.accent}`, soft: `#${p.soft}`, colorName: p.name };
+}
+
+/** Company selected by default in SALES (Our Company and Bill To) when it is in the list. */
+const DEFAULT_COMPANY = "stringfintechhkltd";
+const nameKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/gu, "");
+const preferredId = (parties: InvoiceParty[]): number | null =>
+  (parties.find(p => nameKey(p.name) === DEFAULT_COMPANY) ?? parties[0])?.id ?? null;
 
 /** Document model of an Our Company profile: dropdown, drawing of the selected model, sample downloads. */
 function ModelPicker({ value, onPick, mode, senderId, disabled }: {
@@ -254,7 +264,7 @@ function ModelPicker({ value, onPick, mode, senderId, disabled }: {
           ))}
         </span>
       </div>
-      <LayoutThumb layout={value} {...THUMB_COLORS[mode]} />
+      <LayoutThumb layout={value} {...thumbColors(mode, value)} />
     </div>
   );
 }
@@ -336,6 +346,24 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
     }
   }
 
+  /** Clear companies: removes every saved company except the selected one (at least one is needed). */
+  async function clearAll() {
+    const ids = parties.filter(p => p.id !== value).map(p => p.id);
+    if (!ids.length) return;
+    if (!window.confirm(`Remove ${ids.length} ${text.plural} from the ${text.title} list? ${current ? `"${current.name}" (selected) is kept. ` : ""}Past invoices are kept.`)) return;
+    setBusy(true);
+    try {
+      const r = await api<{ removed: number; kept: number }>("/api/invoices/parties/remove", "POST", { kind, ids });
+      await reload();
+      setListFile(null);
+      notify("ok", `Removed ${r.removed} ${text.plural}.`);
+    } catch (err) {
+      notify("error", (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   /** × on the uploaded list: removes the profiles that file saved, so a new list can replace it. */
   async function removeList() {
     if (!listFile?.ids?.length) return setListFile(null);
@@ -364,7 +392,17 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
           {!minimal && <button type="button" className="btn secondary" onClick={() => { setBulk(false); setEdit({ name: "", address: "", contact: "", logo: null }); }}>Add</button>}
         </div>
       </Field>
-      {!minimal && (
+      {!minimal && kind === "sender" && (
+        <div className="inline wrap">
+          <button type="button" className="btn secondary" aria-expanded={bulk} onClick={() => { setEdit(null); setBulk(!bulk); }}>
+            {bulk ? "Close upload" : "⇪ Upload Companies Excel"}
+          </button>
+          <button type="button" className="btn ghost" disabled={busy || parties.length <= 1} onClick={() => void clearAll()}>
+            Clear companies…
+          </button>
+        </div>
+      )}
+      {!minimal && kind !== "sender" && (
         <button type="button" className="link-btn fit" aria-expanded={bulk} onClick={() => { setEdit(null); setBulk(!bulk); }}>
           {bulk ? "Close bulk import" : `⇪ Bulk import ${text.plural} (Excel / CSV / paste)`}
         </button>
@@ -490,13 +528,13 @@ function StepToggle({ step, setStep }: { step: "day" | "month"; setStep: (s: "da
 function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => Promise<void>; notify: Notify }) {
   const senders = setup.parties.sender;
   const clients = setup.parties.client;
-  const [senderId, setSenderId] = useState<number | null>(senders[0]?.id ?? null);
-  const [clientId, setClientId] = useState<number | null>(clients[0]?.id ?? null);
+  const [senderId, setSenderId] = useState<number | null>(() => preferredId(senders));
+  const [clientId, setClientId] = useState<number | null>(() => preferredId(clients));
   const [step, setStep] = useState<"day" | "month">("day");
   /** Numbering for clients without a shortcut. */
   const [firstNumber, setFirstNumber] = useState("INV-0001");
   const [rows, setRows] = useState<FromRow[]>(() => [{
-    number: numberRows([null], prefixLookup(clients, clients[0]?.id ?? null), setup.counters.from, "INV-0001")[0],
+    number: numberRows([null], prefixLookup(clients, preferredId(clients)), setup.counters.from, "INV-0001")[0],
     date: today(), description: "Advertising Services", amount: "", walletId: setup.wallets[0]?.id ?? null,
   }]);
   const [busy, setBusy] = useState(false);
@@ -512,8 +550,8 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
 
   // A removed profile or wallet falls back to the first one left.
   useEffect(() => {
-    if (!senders.some(p => p.id === senderId)) setSenderId(senders[0]?.id ?? null);
-    if (!clients.some(p => p.id === clientId)) setClientId(clients[0]?.id ?? null);
+    if (!senders.some(p => p.id === senderId)) setSenderId(preferredId(senders));
+    if (!clients.some(p => p.id === clientId)) setClientId(preferredId(clients));
     const ids = new Set(setup.wallets.map(w => w.id));
     const clientIds = new Set(clients.map(c => c.id));
     const senderIds = new Set(senders.map(s => s.id));

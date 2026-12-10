@@ -7,7 +7,7 @@ import {
 } from "docx";
 import type { IBorderOptions, ITableCellBorders } from "docx";
 import { displayDate, money } from "../../shared/invoices";
-import { layoutSpec } from "../../shared/invoices";
+import { layoutSpec, MODEL_PALETTES } from "../../shared/invoices";
 import type { InvoiceParty, LayoutSpec } from "../../shared/invoices";
 
 const PAGE_W = 11906, MARGIN = 720, CONTENT = PAGE_W - MARGIN * 2; // A4, 0.5" margins (twips)
@@ -169,7 +169,7 @@ export interface FromInvoice {
 
 export async function fromInvoiceDocx(inv: FromInvoice): Promise<Buffer> {
   const spec = layoutSpec(inv.sender.layout ?? "classic");
-  if (spec) return modelDocx(spec, fromModel(inv), ORANGE);
+  if (spec) return modelDocx(spec, fromModel(inv), { ...ORANGE, accent: MODEL_PALETTES[spec.palette].accent, soft: MODEL_PALETTES[spec.palette].soft });
   const t = ORANGE;
   const w = [CONTENT - 3000, 3000];
   const head = (text: string, align: (typeof AlignmentType)[keyof typeof AlignmentType]) =>

@@ -43,10 +43,26 @@ export const TYPE_FAMILIES = [
 ] as const;
 export const WALLET_STYLES = ["Bottom Callout Card", "Inline Footer Bar", "Side Summary Box"] as const;
 
+/** Colour palettes of the models on SALES invoices (accent: headings, bars, totals; soft: tinted fills). */
+export const MODEL_PALETTES = [
+  { name: "Navy Blue", accent: "1E3A8A", soft: "EFF6FF" },
+  { name: "Emerald Green", accent: "047857", soft: "ECFDF5" },
+  { name: "Royal Indigo", accent: "4338CA", soft: "EEF2FF" },
+  { name: "Deep Teal", accent: "0F766E", soft: "F0FDFA" },
+  { name: "Slate Charcoal", accent: "334155", soft: "F1F5F9" },
+  { name: "Burgundy", accent: "881337", soft: "FFF1F2" },
+  { name: "Warm Amber", accent: "C2410C", soft: "FFF7ED" },
+  { name: "Steel Blue", accent: "2B6CB0", soft: "EBF4FB" },
+  { name: "Forest Green", accent: "166534", soft: "F0FDF4" },
+  { name: "Royal Purple", accent: "6B21A8", soft: "FAF5FF" },
+] as const;
+/** Classic keeps the original orange. */
+export const CLASSIC_PALETTE = { name: "Orange", accent: "F97316", soft: "FFF7ED" } as const;
+
 export const MODEL_COUNT = 50;
 
 /** Indexes into the style lists above, plus the font picked from the family. */
-export interface LayoutSpec { header: number; details: number; table: number; family: number; font: string; wallet: number }
+export interface LayoutSpec { header: number; details: number; table: number; family: number; font: string; wallet: number; palette: number }
 
 /**
  * Model n (1–50) → its combination. Header, details and table cycle with periods 5, 3 and 4, so the
@@ -59,7 +75,15 @@ export function layoutSpec(id: DocLayout): LayoutSpec | null {
   if (i < 0 || i >= MODEL_COUNT) return null;
   const family = Math.floor(i / 4) % TYPE_FAMILIES.length;
   const fonts = TYPE_FAMILIES[family].fonts;
-  return { header: i % 5, details: i % 3, table: i % 4, family, font: fonts[Math.floor(i / 12) % fonts.length], wallet: Math.floor(i / 3) % 3 };
+  return { header: i % 5, details: i % 3, table: i % 4, family, font: fonts[Math.floor(i / 12) % fonts.length], wallet: Math.floor(i / 3) % 3,
+    // Shifted by 3 every ten models so a colour does not always come with the same header.
+    palette: (i + Math.floor(i / 10) * 3) % MODEL_PALETTES.length };
+}
+
+/** SALES colours of a layout: its model palette, or orange for Classic. */
+export function modelPalette(id: DocLayout): { name: string; accent: string; soft: string } {
+  const s = layoutSpec(id);
+  return s ? MODEL_PALETTES[s.palette] : CLASSIC_PALETTE;
 }
 
 const modelId = (n: number) => `m${String(n).padStart(2, "0")}` as DocLayout;
@@ -71,7 +95,7 @@ export const DOC_LAYOUTS: { id: DocLayout; name: string; hint: string }[] = [
     const s = layoutSpec(id)!;
     return {
       id, name: `Model ${String(k + 1).padStart(2, "0")}`,
-      hint: `${HEADER_STYLES[s.header]} header · ${DETAIL_STYLES[s.details]} details · ${TABLE_STYLES[s.table]} · ${s.font} (${TYPE_FAMILIES[s.family].name}) · Wallet: ${WALLET_STYLES[s.wallet]}`,
+      hint: `${HEADER_STYLES[s.header]} header · ${DETAIL_STYLES[s.details]} details · ${TABLE_STYLES[s.table]} · ${s.font} (${TYPE_FAMILIES[s.family].name}) · Wallet: ${WALLET_STYLES[s.wallet]} · ${MODEL_PALETTES[s.palette].name}`,
     };
   }),
 ];
