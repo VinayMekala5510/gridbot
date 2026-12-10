@@ -47,6 +47,12 @@ export class MemoryStore implements Store {
     }
     return (await this.getInvoiceParty(id))!;
   }
+  letterheads = new Map<number, { fileName: string; docx: Buffer }>();
+  async listLetterheads() { return [...this.letterheads].map(([partyId, f]) => ({ partyId, fileName: f.fileName })); }
+  async getLetterhead(partyId: number) { return this.letterheads.get(partyId) ?? null; }
+  async saveLetterhead(partyId: number, file: { fileName: string; docx: Buffer } | null) {
+    if (file) this.letterheads.set(partyId, file); else this.letterheads.delete(partyId);
+  }
   async deleteInvoiceParty(id: number) { const p = this.invoiceParties.find(x => x.id === id); if (p) p.deleted = true; }
   async listInvoiceWallets() { return this.invoiceWallets.filter(w => !w.deleted).map(({ deleted: _d, ...w }) => ({ ...w })); }
   async saveInvoiceWallet(w: { id?: number; label: string; address: string }) {

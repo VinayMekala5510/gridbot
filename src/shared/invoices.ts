@@ -228,10 +228,17 @@ export interface InvoiceSetup {
   lineDefault: string;
   /** The last company list uploaded per kind (kept across reloads until it is removed). */
   lists: Partial<Record<InvoicePartyKind, UploadedList>>;
+  /** Our Company id → file name of its uploaded letterhead (.docx): its header, logo and footer go on Classic invoices. */
+  letterheads: Record<number, string>;
+  /** The last uploaded Descriptions file (kept across reloads until it is removed). */
+  descriptionsFile: UploadedDescriptions | null;
 }
 
 /** An uploaded company list: its file name, import counts and the profiles it saved that still exist. */
 export interface UploadedList { name: string; ids: number[]; added: number; updated: number; unchanged: number }
+
+/** The last uploaded Descriptions file: its name, counts and the saved descriptions it holds that still exist. */
+export interface UploadedDescriptions { name: string; ids: number[]; added: number; existing: number }
 
 /**
  * A saved Wallet Address → party link: client (SALES Bill To), vendor (VENDOR Paid To), or the Our Company that

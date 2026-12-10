@@ -5,6 +5,7 @@ import {
   addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, MODEL_PALETTES, modelPalette, nextCounters, numberRows, parseDocLayout, prefixNumber,
 } from "../src/shared/invoices";
 import { dayRecordDocx, fromInvoiceDocx } from "../src/server/invoices/docx";
+import { Document, Footer, Header, ImageRun, Packer, Paragraph, TextRun } from "docx";
 import { dayParts } from "../src/server/invoices/classic";
 import { InvoiceError, InvoiceService } from "../src/server/invoices/service";
 import {
@@ -765,4 +766,93 @@ test("Classic for another company: its own name, address, e-mail and logo (or no
 
   const noLogo = await JSZip.loadAsync(await fromInvoiceDocx({ ...inv, sender: { ...base, logo: null } }));
   assert.ok(!(await noLogo.file("word/header1.xml")!.async("string")).includes("<w:drawing>"), "no logo drawn");
+});
+
+const PNG_2x1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAEElEQVR4nGP4z8DAwMDAAAAOBAEBf1JqzQAAAABJRU5ErkJggg==", "base64");
+
+/** A letterhead like a company would make: logo (+ optional company text) in the header, details in the footer. */
+async function sampleLetterhead(headerText: boolean, footer = true): Promise<Buffer> {
+  const logo = new ImageRun({ type: "png", data: PNG_2x1, transformation: { width: 120, height: 60 } });
+  const headerKids = [new Paragraph({ children: [logo] }), ...(headerText ? [new Paragraph({ children: [new TextRun({ text: "NEW NAME HOLDINGS LTD.", bold: true, color: "1D4ED8" })] }), new Paragraph("9 New Street, Hong Kong · Ph: 852-11112222")] : [])];
+  return Buffer.from(await Packer.toBuffer(new Document({
+    sections: [{
+      properties: { page: { margin: { top: 2000, bottom: 1600, header: 300, footer: 300 } } },
+      headers: { default: new Header({ children: headerKids }) },
+      ...(footer ? { footers: { default: new Footer({ children: [new Paragraph("NEW NAME HOLDINGS LTD. — Registered in Hong Kong")] }) } } : {}),
+      children: [new Paragraph("Letterhead body text that must not appear")],
+    }],
+  })));
+}
+
+test("Classic letterhead: header (logo + company details) and footer come from the .docx; the Classic body stays", async () => {
+  const inv = new InvoiceService(oneClientStore());
+  const setup = await inv.setup();
+  const sender = setup.parties.sender[0];
+  const client = setup.parties.client[0];
+  await assert.rejects(inv.saveLetterhead(sender.id, "x.pdf", "AAAA"), /Word \.docx/u);
+  await assert.rejects(inv.saveLetterhead(sender.id, "x.docx", Buffer.from("not a zip").toString("base64")), /not a Word \.docx/u);
+  const bare = await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph("no header")] }] }));
+  await assert.rejects(inv.saveLetterhead(sender.id, "bare.docx", Buffer.from(bare).toString("base64")), /no page header or footer/u);
+
+  const saved = await inv.saveLetterhead(sender.id, "C:\\fakepath\\New Letterhead.docx", (await sampleLetterhead(true)).toString("base64"));
+  assert.equal(saved.fileName, "New Letterhead.docx");
+  assert.deepEqual((await inv.setup()).letterheads, { [sender.id]: "New Letterhead.docx" });
+
+  const out = await inv.generateFrom({ senderId: sender.id, clientId: client.id, rows: [{ number: "LH-1", date: "2026-12-01", description: "Advertising Services", amount: "10", walletId: setup.wallets[0]?.id ?? null }] });
+  const zip = await JSZip.loadAsync((await inv.file(out.invoices[0].id))!.docx);
+  const body = await zip.file("word/document.xml")!.async("string");
+  const header = await zip.file("word/header1.xml")!.async("string");
+  const footer = await zip.file("word/footer1.xml")!.async("string");
+  // The Classic body: double orange rules, Invoice title, Bill To, yellow DESCRIPTION | AMOUNT (USD), Total, Wallet Details.
+  for (const s of ['cmpd="dbl"', ">Invoice<", "Bill To", "DESCRIPTION", "AMOUNT", "Total", "LH-1", client.name]) assert.ok(body.includes(s) || body.replace(/<[^>]+>/gu, "").includes(s.replace(/[<>]/gu, "")), s);
+  assert.ok(!body.includes("Letterhead body text"), "the letterhead's own body is not used");
+  // The header carries the company details, so the body does not repeat them.
+  assert.ok(!body.includes(sender.name), "company block left to the letterhead header");
+  assert.ok(header.includes("NEW NAME HOLDINGS LTD.") && footer.includes("Registered in Hong Kong"));
+  assert.ok(!footer.includes(sender.name));
+  // The letterhead's logo replaces the template's.
+  const hrels = await zip.file("word/_rels/header1.xml.rels")!.async("string");
+  const media = /Target="(media\/header-[^"]+)"/u.exec(hrels)?.[1];
+  assert.ok(media && zip.file(`word/${media}`), hrels);
+  assert.ok(!zip.file("word/media/image2.png"), "template logo removed");
+  assert.match(await zip.file("[Content_Types].xml")!.async("string"), /Extension="png"/u);
+  // Taller letterhead margins are kept; header/footer distances come from the letterhead.
+  const pgMar = /<w:pgMar [^>]*>/u.exec(body)![0];
+  assert.match(pgMar, /w:top="2000"/u);
+  assert.match(pgMar, /w:bottom="1600"/u);
+  assert.match(pgMar, /w:header="300"/u);
+
+  // Logo-only header: the body keeps the company details from the profile; no footer in the letterhead keeps the default footer.
+  await inv.saveLetterhead(sender.id, "logo.docx", (await sampleLetterhead(false, false)).toString("base64"));
+  const out2 = await inv.generateFrom({ senderId: sender.id, clientId: client.id, rows: [{ number: "LH-2", date: "2026-12-01", description: "", amount: "5", walletId: null }] });
+  const z2 = await JSZip.loadAsync((await inv.file(out2.invoices[0].id))!.docx);
+  assert.ok((await z2.file("word/document.xml")!.async("string")).includes(sender.name));
+  assert.ok((await z2.file("word/footer1.xml")!.async("string")).includes(sender.name), "default footer filled from the profile");
+
+  // Other models ignore it; removing it brings back the default Classic header (template logo).
+  await inv.removeLetterhead(sender.id);
+  assert.deepEqual((await inv.setup()).letterheads, {});
+  const out3 = await inv.generateFrom({ senderId: sender.id, clientId: client.id, rows: [{ number: "LH-3", date: "2026-12-01", description: "", amount: "5", walletId: null }] });
+  const z3 = await JSZip.loadAsync((await inv.file(out3.invoices[0].id))!.docx);
+  assert.ok(!(await z3.file("word/_rels/header1.xml.rels")!.async("string")).includes("media/header-"));
+});
+
+test("Descriptions file: kept for the × after a reload; × (or Clear all) removes it", async () => {
+  const store = oneClientStore();
+  const inv = new InvoiceService(store);
+  assert.equal((await inv.setup()).descriptionsFile, null);
+  const r = await inv.importDescriptions("C:\\fakepath\\Descriptions.csv", b64("Description\nHosting Services\nSEO Services\nHosting Services\n"));
+  // A new service on the same store = a page reload.
+  const file = (await new InvoiceService(store).setup()).descriptionsFile;
+  assert.deepEqual(file && { ...file, ids: file.ids.length }, { name: "Descriptions.csv", ids: 2, added: 2, existing: 0 });
+  // Deleting one description keeps the file with the rest; the × removes them all and the file goes.
+  await inv.removeDescriptions([r.ids[0]]);
+  assert.equal((await inv.setup()).descriptionsFile?.ids.length, 1);
+  await inv.removeDescriptions((await inv.setup()).descriptionsFile!.ids);
+  assert.equal((await inv.setup()).descriptionsFile, null);
+  // Clear all forgets the file too.
+  await inv.importDescriptions("d.csv", b64("Description\nMarketing Services\n"));
+  assert.ok((await inv.setup()).descriptionsFile);
+  await inv.removeDescriptions(null);
+  assert.equal((await inv.setup()).descriptionsFile, null);
 });

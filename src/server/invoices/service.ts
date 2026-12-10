@@ -3,9 +3,12 @@ import { randomBytes } from "node:crypto";
 import Decimal from "decimal.js";
 import JSZip from "jszip";
 import { cleanPrefix, isDocLayout, isIsoDate, lineDescriptions, nextCounters, numberRows, prefixNumber } from "../../shared/invoices";
-import type { DayPayment, DocLayout, DayRecord, FromRow, LineSource, WalletDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, UploadedList, WalletLink } from "../../shared/invoices";
+import type { DayPayment, DocLayout, DayRecord, FromRow, LineSource, WalletDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, UploadedDescriptions, UploadedList, WalletLink } from "../../shared/invoices";
 import type { Store } from "../store/types";
 import { dayRecordDocx, fromInvoiceDocx, readLogo } from "./docx";
+import type { FromInvoice } from "./docx";
+import { classicInvoiceDocx } from "./classic";
+import { checkLetterhead, LetterheadError, readLetterhead } from "./letterhead";
 import {
   dayTotal, dayWallets, groupByDate, readTable, readUpload, rowsToDescriptions, rowsToParties, rowsToSales, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx,
   SheetError,
@@ -42,6 +45,7 @@ const OWN_CLIENT_SETTING = "invoice.ownCompanyBillTo";
 const OWN_CLASSIC_SETTING = "invoice.ownCompanyClassic";
 /** Setting holding the last uploaded list of a kind. */
 const listSetting = (kind: InvoicePartyKind) => `invoice.list.${kind}`;
+const DESCRIPTIONS_FILE_SETTING = "invoice.list.descriptions";
 const nameKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/gu, "");
 const DEFAULT_WALLET = { label: "SOL", address: "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d" };
 
@@ -114,7 +118,23 @@ export class InvoiceService {
       descriptions: await this.store.listInvoiceDescriptions(),
       lineDefault: await this.lineDefault(),
       lists: await this.lists(),
+      letterheads: Object.fromEntries((await this.store.listLetterheads()).map(l => [l.partyId, l.fileName])),
+      descriptionsFile: await this.descriptionsFile(),
     };
+  }
+
+  /** The last uploaded Descriptions file, limited to descriptions that still exist (none left = no file). */
+  private async descriptionsFile(): Promise<UploadedDescriptions | null> {
+    const raw = await this.store.getSetting(DESCRIPTIONS_FILE_SETTING);
+    if (!raw) return null;
+    try {
+      const file = JSON.parse(raw) as UploadedDescriptions;
+      const live = new Set((await this.store.listInvoiceDescriptions()).map(d => d.id));
+      const ids = file.ids.filter(id => live.has(id));
+      return ids.length ? { ...file, ids } : null;
+    } catch {
+      return null;
+    }
   }
 
   /** The last uploaded list per kind, limited to profiles that still exist (none left = no list). */
@@ -167,12 +187,17 @@ export class InvoiceService {
       }
       ids.push(d.id);
     }
+    if (ids.length) {
+      const file: UploadedDescriptions = { name: fileName.replace(/^.*[\\/]/u, "").slice(0, 200), ids: [...new Set(ids)], added, existing: texts.length - added };
+      await this.store.setSetting(DESCRIPTIONS_FILE_SETTING, JSON.stringify(file));
+    }
     return { added, existing: texts.length - added, warnings, ids };
   }
 
   /** Deletes saved descriptions (all when ids is null). Generated documents are not changed. */
   async removeDescriptions(ids: number[] | null) {
     const removed = await this.store.deleteInvoiceDescriptions(ids);
+    if (ids === null) await this.store.setSetting(DESCRIPTIONS_FILE_SETTING, null);
     if (!(await this.lineDefault())) await this.store.setSetting(LINE_DEFAULT_SETTING, null);
     return removed;
   }
@@ -506,7 +531,7 @@ export class InvoiceService {
     const batchId = this.batchId();
     const out: InvoiceHistoryRow[] = [];
     for (const r of prepared) {
-      const docx = await fromInvoiceDocx({ sender: r.sender, client: r.client, number: r.number, date: r.date, lines: r.lines, amount: r.amount, wallet: r.wallet });
+      const docx = await this.invoiceDocx({ sender: r.sender, client: r.client, number: r.number, date: r.date, lines: r.lines, amount: r.amount, wallet: r.wallet });
       out.push(await this.store.insertInvoice({
         mode: "from", batchId, number: r.number, date: r.date, issuer: r.sender.name, billTo: r.client.name,
         description: r.description, total: r.amount, fileName: `Invoice_${safe(r.number)}_${safe(r.client.name)}_${r.date}.docx`, docx,
@@ -562,6 +587,35 @@ export class InvoiceService {
     return { batchId, invoices: out };
   }
 
+  /** Saves an Our Company's letterhead (.docx); its header, logo and footer go on its Classic invoices. */
+  async saveLetterhead(partyId: number, fileName: string, base64: string): Promise<{ fileName: string }> {
+    await this.party(partyId, "sender", "Our Company");
+    const docx = Buffer.from(base64, "base64");
+    if (!/\.docx$/iu.test(fileName)) throw new InvoiceError("The letterhead must be a Word .docx file");
+    try {
+      await checkLetterhead(docx);
+    } catch (err) {
+      if (err instanceof LetterheadError) throw new InvoiceError(err.message);
+      throw err;
+    }
+    const name = fileName.replace(/^.*[\\/]/u, "").slice(0, 200);
+    await this.store.saveLetterhead(partyId, { fileName: name, docx });
+    return { fileName: name };
+  }
+
+  async removeLetterhead(partyId: number): Promise<void> {
+    await this.store.saveLetterhead(partyId, null);
+  }
+
+  /** SALES invoice: Classic takes the header, logo and footer of the issuer's letterhead when one is uploaded. */
+  private async invoiceDocx(inv: FromInvoice): Promise<Buffer> {
+    if ((inv.sender.layout ?? "classic") === "classic" && inv.sender.id) {
+      const letterhead = await this.store.getLetterhead(inv.sender.id);
+      if (letterhead) return classicInvoiceDocx(inv, await readLetterhead(letterhead.docx));
+    }
+    return fromInvoiceDocx(inv);
+  }
+
   /** A sample document in a layout, issued by an Our Company profile (nothing is saved). */
   async layoutPreview(mode: InvoiceMode, layout: DocLayout, senderId?: number): Promise<{ fileName: string; docx: Buffer }> {
     await this.init();
@@ -570,7 +624,7 @@ export class InvoiceService {
     const to: InvoiceParty = { id: 0, kind: mode === "from" ? "client" : "vendor", name: "Sample Recipient Ltd", address: "1 Example Street, Sample City", contact: "", prefix: "", logo: null, layout: "classic", createdAt: 0 };
     const date = new Date().toISOString().slice(0, 10);
     const docx = mode === "from"
-      ? await fromInvoiceDocx({
+      ? await this.invoiceDocx({
         sender: issuer, client: to, number: "SAMPLE-001", date, amount: "175",
         lines: [{ description: "Advertising Services", amount: "125" }, { description: "Sample line 2", amount: "50" }],
         wallet: { label: "USDT (TRC20)", address: "TSampleWalletAddress000000000000000" },

@@ -5,7 +5,7 @@ import {
   addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, DOC_LAYOUTS, displayDate, isIsoDate, modelPalette, money, numberRows,
 } from "@/shared/invoices";
 import type {
-  DayPayment, DocLayout, FromRow, InvoiceDescription, InvoiceLine, LineSource, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet, UploadedList,
+  DayPayment, DocLayout, FromRow, InvoiceDescription, InvoiceLine, LineSource, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet, UploadedDescriptions, UploadedList,
 } from "@/shared/invoices";
 import { api, timeAgo } from "../lib/client";
 import { Card, Field } from "./ui";
@@ -132,7 +132,7 @@ export function Invoices({ notify }: { notify: Notify }) {
     <div className="page">
       <h1 className="page-title">Invoices</h1>
       {/* One builder: the VENDOR tab is gone, past vouchers stay in the history below. */}
-      <h2 className="invoice-builder-title">Building Invoices</h2>
+      <h2 className="invoice-builder-title">String Invoices</h2>
       {!setup ? <p className="muted">Loading…</p> : <FromMode setup={setup} reload={reload} notify={notify} />}
       <HistoryTable history={history} reload={reload} notify={notify} />
     </div>
@@ -257,7 +257,7 @@ function ModelPicker({ value, onPick, mode, senderId, disabled }: {
   );
 }
 
-function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal = false, mode = "from", saved }: {
+function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal = false, mode = "from", saved, letterheads = {} }: {
   kind: InvoicePartyKind; parties: InvoiceParty[]; value: number | null;
   onChange: (id: number) => void; reload: () => Promise<void>; notify: Notify;
   /** Dropdown + Edit only (no Add, no bulk import). */
@@ -266,6 +266,8 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
   mode?: InvoiceMode;
   /** The last uploaded list of this kind (from the server, so its × survives a page reload). */
   saved?: UploadedList;
+  /** Our Company id → uploaded letterhead file name. */
+  letterheads?: Record<number, string>;
 }) {
   const [edit, setEdit] = useState<Partial<InvoiceParty> | null>(null);
   const [bulk, setBulk] = useState(false);
@@ -353,6 +355,38 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
     }
   }
 
+  /** Classic letterhead (.docx) of the selected company. */
+  async function uploadLetterhead(file: File | undefined) {
+    if (!file || !current) return;
+    if (!/.docx$/iu.test(file.name)) return notify("error", "The letterhead must be a Word .docx file (not .doc or PDF).");
+    if (file.size > 5 * 1024 * 1024) return notify("error", "The letterhead must be 5 MB or smaller.");
+    setBusy(true);
+    try {
+      const data = (await readFile(file)).replace(/^data:[^,]*,/u, "");
+      await api(`/api/invoices/parties/${current.id}/letterhead`, "POST", { fileName: file.name, data });
+      await reload();
+      notify("ok", `Letterhead saved: ${current.name}'s Classic invoices now use the header and footer of ${file.name}.`);
+    } catch (err) {
+      notify("error", (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeLetterhead() {
+    if (!current || !window.confirm(`Remove the letterhead of ${current.name}? Its Classic invoices go back to the default Classic header and footer. Past invoices are kept.`)) return;
+    setBusy(true);
+    try {
+      await api(`/api/invoices/parties/${current.id}/letterhead`, "DELETE");
+      await reload();
+      notify("ok", "Letterhead removed.");
+    } catch (err) {
+      notify("error", (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   /** × on the uploaded list: removes the profiles that file saved, so a new list can replace it. */
   async function removeList() {
     if (!listFile?.ids?.length) return;
@@ -410,6 +444,21 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
       {kind === "sender" && current && !edit && !bulk && (
         <Field label="Document Model (every invoice and voucher this company issues)">
           <ModelPicker value={current.layout ?? "classic"} onPick={l => void setModel(l)} mode={mode} senderId={current.id} disabled={busy} />
+        </Field>
+      )}
+      {kind === "sender" && current && !edit && !bulk && !minimal && (
+        <Field label="Classic letterhead (.docx): its header (logo, company details) and footer go on Classic invoices; the invoice body stays the Classic design">
+          <div className="inline wrap">
+            {letterheads[current.id]
+              ? <FileChip file={{ name: letterheads[current.id], detail: (current.layout ?? "classic") === "classic" ? "used for Classic" : "used when the model is Classic" }}
+                  disabled={busy} removeLabel="Remove this letterhead" onRemove={() => void removeLetterhead()} />
+              : <span className="muted small">None — Classic uses the default String Fintech header, logo and footer.</span>}
+            <label className="btn secondary file-btn">
+              {busy ? "Saving…" : letterheads[current.id] ? "Replace letterhead" : "⇪ Upload Classic Letterhead (.docx)"}
+              <input type="file" accept=".docx" hidden disabled={busy}
+                onChange={e => { void uploadLetterhead(e.target.files?.[0]); e.target.value = ""; }} />
+            </label>
+          </div>
         </Field>
       )}
       {edit && (
@@ -646,7 +695,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   return (
     <div className="form-grid">
       <Card title="From / Bill To" icon="✉">
-        <PartyPicker kind="sender" parties={senders} value={senderId} onChange={setSenderId} reload={reload} notify={notify} saved={setup.lists?.sender} />
+        <PartyPicker kind="sender" parties={senders} value={senderId} onChange={setSenderId} reload={reload} notify={notify} saved={setup.lists?.sender} letterheads={setup.letterheads ?? {}} />
         <PartyPicker kind="client" parties={clients} value={clientId} onChange={changeBillTo} reload={reload} notify={notify} saved={setup.lists?.client} />
       </Card>
       <Card title="Payment wallet" icon="◈">
@@ -680,7 +729,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
           </ul>
         )}
       </Card>
-      <DescriptionsCard descriptions={descriptions} lineDefault={setup.lineDefault} reload={reload} notify={notify} />
+      <DescriptionsCard descriptions={descriptions} lineDefault={setup.lineDefault} reload={reload} notify={notify} saved={setup.descriptionsFile} />
       <Card title={`Invoices (${rows.length})`} icon="▤" className="wide">
         <DescriptionOptions descriptions={descriptions} />
         <SetAllLines descriptions={descriptions} initial={setup.lineDefault} count={extraLines} onApply={setAllLines} />
@@ -782,10 +831,14 @@ function DescriptionOptions({ descriptions }: { descriptions: InvoiceDescription
 const missingLines = (lists: { description?: string }[][]) => lists.reduce((n, ls) => n + ls.slice(1).filter(l => !(l.description ?? "").trim()).length, 0);
 
 /** Descriptions Excel: upload (only the "Description" column), View list, Clear all, file chip with ×. */
-function DescriptionsCard({ descriptions, lineDefault, reload, notify }: {
+function DescriptionsCard({ descriptions, lineDefault, reload, notify, saved }: {
   descriptions: InvoiceDescription[]; lineDefault: string; reload: () => Promise<void>; notify: Notify;
+  /** The last uploaded Descriptions file, from the server (so its × is there after a reload). */
+  saved?: UploadedDescriptions | null;
 }) {
-  const [file, setFile] = useState<Uploaded | null>(null);
+  const file: Uploaded | null = saved
+    ? { name: saved.name, detail: `${saved.ids.length} description${saved.ids.length === 1 ? "" : "s"} · ${saved.added} added${saved.existing ? `, ${saved.existing} already saved` : ""}`, ids: saved.ids }
+    : null;
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -803,7 +856,6 @@ function DescriptionsCard({ descriptions, lineDefault, reload, notify }: {
   const upload = (f: File) => run(async () => {
     const r = await api<{ added: number; existing: number; warnings: string[]; ids: number[] }>("/api/invoices/descriptions/import", "POST", await fileBody(f));
     await reload();
-    setFile({ name: f.name, detail: `${r.ids.length} description${r.ids.length === 1 ? "" : "s"} · ${r.added} added${r.existing ? `, ${r.existing} already saved` : ""}`, ids: r.ids });
     notify("ok", `Descriptions: ${r.added} added${r.existing ? `, ${r.existing} already saved` : ""}${r.warnings.length ? ` (${r.warnings.length} skipped)` : ""}.`);
   });
 
@@ -814,7 +866,6 @@ function DescriptionsCard({ descriptions, lineDefault, reload, notify }: {
     void run(async () => {
       if (ids.length) await api("/api/invoices/descriptions/remove", "POST", { ids });
       await reload();
-      setFile(null);
       notify("ok", `Removed the descriptions from ${file.name}.`);
     });
   };
@@ -835,7 +886,6 @@ function DescriptionsCard({ descriptions, lineDefault, reload, notify }: {
     void run(async () => {
       await api("/api/invoices/descriptions", "DELETE");
       await reload();
-      setFile(null);
       notify("ok", "Descriptions list cleared.");
     });
   };
@@ -1163,7 +1213,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
         )}
       </Card>
 
-      <DescriptionsCard descriptions={setup.descriptions} lineDefault={setup.lineDefault} reload={reload} notify={notify} />
+      <DescriptionsCard descriptions={setup.descriptions} lineDefault={setup.lineDefault} reload={reload} notify={notify} saved={setup.descriptionsFile} />
 
       <Card title="Upload Payments File" icon="③">
         <div className="inline wrap">
