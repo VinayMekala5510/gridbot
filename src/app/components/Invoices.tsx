@@ -5,7 +5,7 @@ import {
   addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, DOC_LAYOUTS, displayDate, isIsoDate, modelPalette, money, numberRows,
 } from "@/shared/invoices";
 import type {
-  DayPayment, DocLayout, FromRow, InvoiceDescription, InvoiceLine, LineSource, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet,
+  DayPayment, DocLayout, FromRow, InvoiceDescription, InvoiceLine, LineSource, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet, UploadedList,
 } from "@/shared/invoices";
 import { api, timeAgo } from "../lib/client";
 import { Card, Field } from "./ui";
@@ -29,8 +29,8 @@ const prefixLookup = (parties: InvoiceParty[], fallbackId: number | null) => (id
 type Uploaded = { name: string; detail: string; ids?: number[] };
 type ImportResult = { added: number; updated: number; unchanged: number; warnings: string[]; ids: number[] };
 
-const importDetail = (r: ImportResult, plural: string) =>
-  `${r.ids.length} ${plural} · ${r.added} added, ${r.updated} updated${r.warnings.length ? ` · ${r.warnings.length} note${r.warnings.length === 1 ? "" : "s"}` : ""}`;
+const importDetail = (r: Pick<ImportResult, "ids" | "added" | "updated"> & { warnings?: string[] }, plural: string) =>
+  `${r.ids.length} ${plural} · ${r.added} added, ${r.updated} updated${r.warnings?.length ? ` · ${r.warnings.length} note${r.warnings.length === 1 ? "" : "s"}` : ""}`;
 
 /** Uploaded file name with a × that removes it. */
 function FileChip({ file, onRemove, disabled, removeLabel }: { file: Uploaded; onRemove: () => void; disabled?: boolean; removeLabel: string }) {
@@ -257,19 +257,21 @@ function ModelPicker({ value, onPick, mode, senderId, disabled }: {
   );
 }
 
-function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal = false, mode = "from" }: {
+function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal = false, mode = "from", saved }: {
   kind: InvoicePartyKind; parties: InvoiceParty[]; value: number | null;
   onChange: (id: number) => void; reload: () => Promise<void>; notify: Notify;
   /** Dropdown + Edit only (no Add, no bulk import). */
   minimal?: boolean;
   /** Tab this picker is on (colours of the model drawing). */
   mode?: InvoiceMode;
+  /** The last uploaded list of this kind (from the server, so its × survives a page reload). */
+  saved?: UploadedList;
 }) {
   const [edit, setEdit] = useState<Partial<InvoiceParty> | null>(null);
   const [bulk, setBulk] = useState(false);
-  const [listFile, setListFile] = useState<Uploaded | null>(null);
   const [busy, setBusy] = useState(false);
   const text = PARTY_TEXT[kind];
+  const listFile: Uploaded | null = saved ? { name: saved.name, detail: importDetail(saved, text.plural), ids: saved.ids } : null;
   const current = parties.find(p => p.id === value) ?? null;
 
   async function pickLogo(file: File | undefined) {
@@ -343,7 +345,6 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
     try {
       const r = await api<{ removed: number; kept: number }>("/api/invoices/parties/remove", "POST", { kind, ids });
       await reload();
-      setListFile(null);
       notify("ok", `Removed ${r.removed} ${text.plural}.`);
     } catch (err) {
       notify("error", (err as Error).message);
@@ -354,13 +355,12 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
 
   /** × on the uploaded list: removes the profiles that file saved, so a new list can replace it. */
   async function removeList() {
-    if (!listFile?.ids?.length) return setListFile(null);
+    if (!listFile?.ids?.length) return;
     if (!window.confirm(`Remove the ${listFile.ids.length} ${text.plural} saved from ${listFile.name}? Past invoices are kept.`)) return;
     setBusy(true);
     try {
       const r = await api<{ removed: number; kept: number }>("/api/invoices/parties/remove", "POST", { kind, ids: listFile.ids });
       await reload();
-      setListFile(null);
       notify("ok", `Removed ${r.removed} ${text.plural}${r.kept ? ` (kept ${r.kept}: at least one is needed)` : ""}.`);
     } catch (err) {
       notify("error", (err as Error).message);
@@ -380,23 +380,23 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
           {!minimal && <button type="button" className="btn secondary" onClick={() => { setBulk(false); setEdit({ name: "", address: "", contact: "", logo: null }); }}>Add</button>}
         </div>
       </Field>
-      {!minimal && kind === "sender" && (
+      {!minimal && (kind === "sender" || kind === "client") && (
         <div className="inline wrap">
           <button type="button" className="btn secondary" aria-expanded={bulk} onClick={() => { setEdit(null); setBulk(!bulk); }}>
-            {bulk ? "Close upload" : "⇪ Upload Companies Excel"}
+            {bulk ? "Close upload" : kind === "sender" ? "⇪ Upload Companies Excel" : "⇪ Upload Bill To Excel"}
           </button>
           <button type="button" className="btn ghost" disabled={busy || parties.length <= 1} onClick={() => void clearAll()}>
-            Clear companies…
+            Clear {text.plural}…
           </button>
         </div>
       )}
-      {!minimal && kind !== "sender" && (
+      {!minimal && kind === "vendor" && (
         <button type="button" className="link-btn fit" aria-expanded={bulk} onClick={() => { setEdit(null); setBulk(!bulk); }}>
           {bulk ? "Close bulk import" : `⇪ Bulk import ${text.plural} (Excel / CSV / paste)`}
         </button>
       )}
       {listFile && <FileChip file={listFile} disabled={busy} removeLabel={`Remove this list's ${text.plural}`} onRemove={() => void removeList()} />}
-      {bulk && <BulkImport kind={kind} reload={reload} notify={notify} onDone={() => setBulk(false)} onImported={setListFile} />}
+      {bulk && <BulkImport kind={kind} reload={reload} notify={notify} onDone={() => setBulk(false)} onImported={() => undefined} />}
       {current && !edit && !bulk && (
         <div className="party-preview">
           {current.logo && <img src={current.logo} alt="" />}
@@ -639,8 +639,8 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   return (
     <div className="form-grid">
       <Card title="From / Bill To" icon="✉">
-        <PartyPicker kind="sender" parties={senders} value={senderId} onChange={setSenderId} reload={reload} notify={notify} />
-        <PartyPicker kind="client" parties={clients} value={clientId} onChange={changeBillTo} reload={reload} notify={notify} />
+        <PartyPicker kind="sender" parties={senders} value={senderId} onChange={setSenderId} reload={reload} notify={notify} saved={setup.lists.sender} />
+        <PartyPicker kind="client" parties={clients} value={clientId} onChange={changeBillTo} reload={reload} notify={notify} saved={setup.lists.client} />
       </Card>
       <Card title="Payment wallet" icon="◈">
         <WalletManager wallets={setup.wallets} reload={reload} notify={notify} />

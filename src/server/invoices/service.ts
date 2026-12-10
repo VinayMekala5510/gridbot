@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import Decimal from "decimal.js";
 import JSZip from "jszip";
 import { cleanPrefix, isDocLayout, isIsoDate, lineDescriptions, nextCounters, numberRows, prefixNumber } from "../../shared/invoices";
-import type { DayPayment, DocLayout, DayRecord, FromRow, LineSource, WalletDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, WalletLink } from "../../shared/invoices";
+import type { DayPayment, DocLayout, DayRecord, FromRow, LineSource, WalletDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, UploadedList, WalletLink } from "../../shared/invoices";
 import type { Store } from "../store/types";
 import { dayRecordDocx, fromInvoiceDocx, readLogo } from "./docx";
 import {
@@ -38,6 +38,10 @@ const DEFAULT_PARTIES: { kind: InvoicePartyKind; name: string; address: string; 
 /** STRING FINTECH HK LTD. is also added to Bill To once (the page selects it by default on both sides). */
 const OWN_COMPANY = DEFAULT_PARTIES[0];
 const OWN_CLIENT_SETTING = "invoice.ownCompanyBillTo";
+/** STRING FINTECH HK LTD. is reset to the Classic design once (its original orange invoice with logo). */
+const OWN_CLASSIC_SETTING = "invoice.ownCompanyClassic";
+/** Setting holding the last uploaded list of a kind. */
+const listSetting = (kind: InvoicePartyKind) => `invoice.list.${kind}`;
 const nameKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/gu, "");
 const DEFAULT_WALLET = { label: "SOL", address: "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d" };
 
@@ -84,6 +88,15 @@ export class InvoiceService {
       }
       await this.store.setSetting(OWN_CLIENT_SETTING, "1");
     }
+    // Only once: STRING FINTECH HK LTD. goes back to Classic (logo kept); a model picked after that stays.
+    if (!(await this.store.getSetting(OWN_CLASSIC_SETTING))) {
+      for (const p of await this.store.listInvoiceParties("sender")) {
+        if (nameKey(p.name) === nameKey(OWN_COMPANY.name) && p.layout !== "classic") {
+          await this.store.saveInvoiceParty({ id: p.id, kind: "sender", name: p.name, address: p.address, contact: p.contact, prefix: p.prefix, layout: "classic" });
+        }
+      }
+      await this.store.setSetting(OWN_CLASSIC_SETTING, "1");
+    }
     this.seeded = true;
   }
 
@@ -100,7 +113,24 @@ export class InvoiceService {
       counters: { from: await this.counters("from"), to: await this.counters("to") },
       descriptions: await this.store.listInvoiceDescriptions(),
       lineDefault: await this.lineDefault(),
+      lists: await this.lists(),
     };
+  }
+
+  /** The last uploaded list per kind, limited to profiles that still exist (none left = no list). */
+  private async lists(): Promise<Partial<Record<InvoicePartyKind, UploadedList>>> {
+    const out: Partial<Record<InvoicePartyKind, UploadedList>> = {};
+    for (const kind of ["sender", "client", "vendor"] as const) {
+      const raw = await this.store.getSetting(listSetting(kind));
+      if (!raw) continue;
+      try {
+        const list = JSON.parse(raw) as UploadedList;
+        const live = new Set((await this.store.listInvoiceParties(kind)).map(p => p.id));
+        const ids = list.ids.filter(id => live.has(id));
+        if (ids.length) out[kind] = { ...list, ids };
+      } catch { /* unreadable: no list */ }
+    }
+    return out;
   }
 
   /** The chosen default for lines 2+ ("" when none, or when it is no longer in the list). */
@@ -410,6 +440,10 @@ export class InvoiceService {
         added++;
       }
     }
+    if (ids.size) {
+      const list: UploadedList = { name: fileName === "pasted.tsv" ? "Pasted rows" : fileName.slice(0, 200), ids: [...ids], added, updated, unchanged };
+      await this.store.setSetting(listSetting(kind), JSON.stringify(list));
+    }
     return { added, updated, unchanged, warnings, ids: [...ids] };
   }
 
@@ -420,6 +454,8 @@ export class InvoiceService {
   async removeParties(kind: InvoicePartyKind, ids: number[]): Promise<{ removed: number; kept: number }> {
     const all = await this.store.listInvoiceParties(kind);
     const targets = all.filter(p => ids.includes(p.id));
+    // The saved upload goes with it (a new list can then be uploaded).
+    if (targets.length) await this.store.setSetting(listSetting(kind), null);
     let removed = 0;
     for (const p of targets) {
       if (kind !== "vendor" && all.length - removed <= 1) break;

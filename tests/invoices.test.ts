@@ -672,3 +672,33 @@ test("STRING FINTECH HK LTD. is added to Bill To once, and stays removed if dele
   const again = await new InvoiceService(store).setup();
   assert.ok(!again.parties.client.some(c => c.name === "STRING FINTECH HK LTD."));
 });
+
+test("uploaded company lists are kept for the × after a reload; removing them clears it; STRING FINTECH reset to Classic once", async () => {
+  const store = new MemoryStore();
+  const inv = new InvoiceService(store);
+  const own = (await inv.setup()).parties.sender[0];
+  await inv.saveParty({ id: own.id, kind: "sender", name: own.name, address: own.address, contact: own.contact, layout: "m09" });
+  // Next start (deploy): reset once to Classic, then a manual choice stays.
+  const next = new InvoiceService(store);
+  assert.equal((await next.setup()).parties.sender[0].layout, "m09", "the reset ran at the first start, before the change");
+  await store.setSetting("invoice.ownCompanyClassic", null);
+  const reset = new InvoiceService(store);
+  assert.equal((await reset.setup()).parties.sender[0].layout, "classic");
+  await reset.saveParty({ id: own.id, kind: "sender", name: own.name, address: own.address, contact: own.contact, layout: "m04" });
+  assert.equal((await new InvoiceService(store).setup()).parties.sender[0].layout, "m04");
+
+  const r = await inv.importParties("sender", "ours.xlsx.csv", b64("Company Name,Address\nA Co,1 St\nB Co,2 St\n"));
+  const c = await inv.importParties("client", "pasted.tsv", b64("Company Name\tAddress\nZ Client\t9 St\n"));
+  let lists = (await inv.setup()).lists;
+  assert.deepEqual(lists.sender, { name: "ours.xlsx.csv", ids: r.ids, added: 2, updated: 0, unchanged: 0 });
+  assert.equal(lists.client?.name, "Pasted rows");
+  assert.deepEqual(lists.client?.ids, c.ids);
+  // One profile deleted by hand: the list shows what is left.
+  await inv.deleteParty(r.ids[0]);
+  assert.deepEqual((await inv.setup()).lists.sender?.ids, [r.ids[1]]);
+  // × removes the rest and the saved list.
+  await inv.removeParties("sender", [r.ids[1]]);
+  lists = (await inv.setup()).lists;
+  assert.equal(lists.sender, undefined);
+  assert.ok(lists.client);
+});

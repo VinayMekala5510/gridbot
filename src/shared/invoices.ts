@@ -226,7 +226,12 @@ export interface InvoiceSetup {
   descriptions: InvoiceDescription[];
   /** Description filled into lines 2+ on upload (one of `descriptions`); "" = left for the user to choose. */
   lineDefault: string;
+  /** The last company list uploaded per kind (kept across reloads until it is removed). */
+  lists: Partial<Record<InvoicePartyKind, UploadedList>>;
 }
+
+/** An uploaded company list: its file name, import counts and the profiles it saved that still exist. */
+export interface UploadedList { name: string; ids: number[]; added: number; updated: number; unchanged: number }
 
 /**
  * A saved Wallet Address → party link: client (SALES Bill To), vendor (VENDOR Paid To), or the Our Company that
