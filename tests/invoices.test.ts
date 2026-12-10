@@ -12,6 +12,13 @@ import {
 } from "../src/server/invoices/sheet";
 import { MemoryStore } from "../src/server/store/memory";
 
+/** A store where STRING FINTECH HK LTD. was already added to Bill To once and then removed (one default client). */
+function oneClientStore(): MemoryStore {
+  const store = new MemoryStore();
+  void store.setSetting("invoice.ownCompanyBillTo", "1");
+  return store;
+}
+
 /** Fills the line 2+ descriptions that the user picks in the preview. */
 const pickDays = <D extends { payments: { description?: string }[] }>(ds: D[]) =>
   ds.map(d => ({ ...d, payments: d.payments.map((p, j) => (j ? { ...p, description: p.description || "Hosting Services" } : p)) }));
@@ -85,7 +92,7 @@ test(".docx builders produce Word files with the key text", async () => {
 });
 
 test("service: defaults, generate FROM and TO, history and zip", async () => {
-  const inv = new InvoiceService(new MemoryStore());
+  const inv = new InvoiceService(oneClientStore());
   const setup = await inv.setup();
   assert.equal(setup.parties.sender[0].name, "STRING FINTECH HK LTD.");
   assert.equal(setup.parties.client[0].name, "7searchppc");
@@ -218,7 +225,7 @@ test("sample sheets read back with the strict headers", async () => {
 });
 
 test("service: strict uploads use the page's Bill To / vendor; bulk import upserts addresses", async () => {
-  const inv = new InvoiceService(new MemoryStore());
+  const inv = new InvoiceService(oneClientStore());
   const setup = await inv.setup();
   const b64 = (s: string) => Buffer.from(s).toString("base64");
 
@@ -250,7 +257,7 @@ test("service: strict uploads use the page's Bill To / vendor; bulk import upser
 });
 
 test("service: clear all vendors keeps generated vouchers and other profiles", async () => {
-  const inv = new InvoiceService(new MemoryStore());
+  const inv = new InvoiceService(oneClientStore());
   const setup = await inv.setup();
   await inv.importParties("vendor", "v.csv", Buffer.from("Company Name,Address\nVendor A,1 Road\nVendor B,2 Road\n").toString("base64"));
   const vendors = (await inv.setup()).parties.vendor;
@@ -331,7 +338,7 @@ test("VENDOR: wallets remember their vendor and each shortcut sequence continues
 });
 
 test("SALES: wallets remember their client and per-client invoice sequences", async () => {
-  const inv = new InvoiceService(new MemoryStore());
+  const inv = new InvoiceService(oneClientStore());
   const setup = await inv.setup();
   await inv.importParties("client", "c.csv", b64("Company Name,Address,Shortcut\n7searchppc,,7SP\nBeta Ads,1 Lane,BETA\n"));
   const [seven, beta] = (await inv.setup()).parties.client;
@@ -358,7 +365,7 @@ test("shortcut import: blank keeps the saved one, a taken one is refused", async
 });
 
 test("removing an uploaded list deletes only its profiles (keeping one Bill To)", async () => {
-  const inv = new InvoiceService(new MemoryStore());
+  const inv = new InvoiceService(oneClientStore());
   await inv.importParties("vendor", "old.csv", b64("Company Name\nKeep Co\n"));
   const r = await inv.importParties("vendor", "v.csv", b64("Company Name\nA Co\nB Co\nKeep Co\n"));
   assert.equal(r.ids.length, 3);
@@ -651,4 +658,17 @@ test("Our Company list: optional Document Model(s) column sets each company's mo
   const vendors = await inv.importParties("vendor", "v.csv", b64("Company Name,Document Model\nVendor X,Model 3\n"));
   assert.ok(vendors.warnings.some(w => /only for Our Company/u.test(w)));
   assert.equal((await inv.setup()).parties.vendor.find(v => v.name === "Vendor X")?.layout ?? "classic", "classic");
+});
+
+test("STRING FINTECH HK LTD. is added to Bill To once, and stays removed if deleted", async () => {
+  const store = new MemoryStore();
+  const inv = new InvoiceService(store);
+  const setup = await inv.setup();
+  const own = setup.parties.client.filter(c => c.name === "STRING FINTECH HK LTD.");
+  assert.equal(own.length, 1);
+  assert.equal(own[0].address, setup.parties.sender[0].address);
+  assert.ok(setup.parties.client.some(c => c.name === "7searchppc"), "the other default client is kept");
+  await inv.deleteParty(own[0].id);
+  const again = await new InvoiceService(store).setup();
+  assert.ok(!again.parties.client.some(c => c.name === "STRING FINTECH HK LTD."));
 });

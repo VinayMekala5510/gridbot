@@ -35,6 +35,10 @@ const DEFAULT_PARTIES: { kind: InvoicePartyKind; name: string; address: string; 
   { kind: "sender", name: "STRING FINTECH HK LTD.", address: "Flat/RM 606 6/F Hollywood Centre, 77-91 Queen's Road West, Sheung Wan, HK", contact: "info@stringfintech.com" },
   { kind: "client", name: "7searchppc", address: "29079 Whitegate Highland, CA 92346", contact: "" },
 ];
+/** STRING FINTECH HK LTD. is also added to Bill To once (the page selects it by default on both sides). */
+const OWN_COMPANY = DEFAULT_PARTIES[0];
+const OWN_CLIENT_SETTING = "invoice.ownCompanyBillTo";
+const nameKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/gu, "");
 const DEFAULT_WALLET = { label: "SOL", address: "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d" };
 
 const MAX_ROWS = 500;
@@ -71,6 +75,15 @@ export class InvoiceService {
       for (const p of DEFAULT_PARTIES.filter(d => d.kind === kind)) await this.store.saveInvoiceParty({ ...p, logo: null });
     }
     if (!(await this.store.listInvoiceWallets()).length) await this.store.saveInvoiceWallet(DEFAULT_WALLET);
+    // Only once: if it is removed from Bill To later, it stays removed.
+    if (!(await this.store.getSetting(OWN_CLIENT_SETTING))) {
+      const clients = await this.store.listInvoiceParties("client");
+      if (!clients.some(c => nameKey(c.name) === nameKey(OWN_COMPANY.name))) {
+        const own = (await this.store.listInvoiceParties("sender")).find(p => nameKey(p.name) === nameKey(OWN_COMPANY.name));
+        await this.store.saveInvoiceParty({ kind: "client", name: OWN_COMPANY.name, address: own?.address ?? OWN_COMPANY.address, contact: own?.contact ?? OWN_COMPANY.contact, logo: null });
+      }
+      await this.store.setSetting(OWN_CLIENT_SETTING, "1");
+    }
     this.seeded = true;
   }
 
