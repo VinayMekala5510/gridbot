@@ -79,8 +79,8 @@ function IssuerCell({ senders, pageId, value, linked, onChange }: {
   );
 }
 
-/** Tab names: SALES = our outgoing invoices (FROM), VENDOR = uploaded payment records (TO). */
-const MODE_LABEL: Record<InvoiceMode, string> = { from: "SALES", to: "VENDOR" };
+/** History labels: invoices built here, and payment vouchers made before the VENDOR tab was removed. */
+const MODE_LABEL: Record<InvoiceMode, string> = { from: "Invoice", to: "Voucher" };
 const today = () => new Date().toISOString().slice(0, 10);
 /** Largest Excel/CSV upload: it travels base64-encoded (+33%), and the server and nginx accept 25 MB. */
 const MAX_UPLOAD = 18 * 1024 * 1024;
@@ -113,8 +113,6 @@ function readFile(file: File): Promise<string> {
 export function Invoices({ notify }: { notify: Notify }) {
   const [setup, setSetup] = useState<InvoiceSetup | null>(null);
   const [history, setHistory] = useState<InvoiceHistoryRow[]>([]);
-  const [mode, setMode] = useState<InvoiceMode>("from");
-
   const reload = useCallback(async () => {
     try {
       const [s, h] = await Promise.all([
@@ -133,17 +131,9 @@ export function Invoices({ notify }: { notify: Notify }) {
   return (
     <div className="page">
       <h1 className="page-title">Invoices</h1>
-      <div className="seg strong invoice-mode" role="tablist">
-        <button role="tab" aria-selected={mode === "from"} className={`mode-sales${mode === "from" ? " on" : ""}`} onClick={() => setMode("from")}>
-          {mode === "from" && <span aria-hidden="true">✓ </span>}SALES
-        </button>
-        <button role="tab" aria-selected={mode === "to"} className={`mode-vendor${mode === "to" ? " on" : ""}`} onClick={() => setMode("to")}>
-          {mode === "to" && <span aria-hidden="true">✓ </span>}VENDOR
-        </button>
-      </div>
-      {!setup ? <p className="muted">Loading…</p>
-        : mode === "from" ? <FromMode setup={setup} reload={reload} notify={notify} />
-          : <ToMode setup={setup} reload={reload} notify={notify} />}
+      {/* One builder: the VENDOR tab is gone, past vouchers stay in the history below. */}
+      <h2 className="invoice-builder-title">Building Invoices</h2>
+      {!setup ? <p className="muted">Loading…</p> : <FromMode setup={setup} reload={reload} notify={notify} />}
       <HistoryTable history={history} reload={reload} notify={notify} />
     </div>
   );
@@ -256,12 +246,10 @@ function ModelPicker({ value, onPick, mode, senderId, disabled }: {
           {DOC_LAYOUTS.map(l => <option key={l.id} value={l.id}>{l.id === "classic" ? "Classic" : l.name}</option>)}
         </select>
         <span className="inline layout-samples">
-          {(["from", "to"] as const).map(m => (
-            <button key={m} type="button" className="link-btn"
-              onClick={() => download(`/api/invoices/layout-preview?mode=${m}&layout=${value}${senderId ? `&senderId=${senderId}` : ""}`)}>
-              Sample {m === "from" ? "invoice" : "voucher"}
-            </button>
-          ))}
+          <button type="button" className="link-btn"
+            onClick={() => download(`/api/invoices/layout-preview?mode=from&layout=${value}${senderId ? `&senderId=${senderId}` : ""}`)}>
+            Sample invoice
+          </button>
         </span>
       </div>
       <LayoutThumb layout={value} {...thumbColors(mode, value)} />
