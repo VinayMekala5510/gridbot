@@ -1,5 +1,5 @@
 // Word (.docx) documents for the two invoice modes.
-//   FROM: our company's fixed orange invoice template.
+//   FROM: Classic (the original String Fintech invoice, see classic.ts) or Model 01–50.
 //   TO:   a daily payments record issued by the selected Company profile (one clean teal template).
 import {
   AlignmentType, BorderStyle, Document, Footer, ImageRun, Packer, Paragraph, ShadingType, Table, TableCell, VerticalAlignTable,
@@ -9,6 +9,7 @@ import type { IBorderOptions, ITableCellBorders } from "docx";
 import { displayDate, money } from "../../shared/invoices";
 import { layoutSpec, MODEL_PALETTES } from "../../shared/invoices";
 import type { InvoiceParty, LayoutSpec } from "../../shared/invoices";
+import { classicInvoiceDocx } from "./classic";
 
 const PAGE_W = 11906, MARGIN = 720, CONTENT = PAGE_W - MARGIN * 2; // A4, 0.5" margins (twips)
 
@@ -167,75 +168,11 @@ export interface FromInvoice {
   wallet: { label: string; address: string } | null;
 }
 
-/** Classic invoice content below the issuer block (Bill To + details, lines, total, wallet), W twips wide. */
-function classicBody(inv: FromInvoice, t: Theme, W: number): (Paragraph | Table)[] {
-  const w = [W - 3000, 3000];
-  const head = (text: string, align: (typeof AlignmentType)[keyof typeof AlignmentType]) =>
-    para([run(text, t, { bold: true, size: 18, color: "FFFFFF" })], { align, after: 0 });
-  const items = table([
-    new TableRow({ tableHeader: true, children: [
-      cell([head("DESCRIPTION", AlignmentType.LEFT)], w[0], { fill: t.accent, borders: allBorders(t.accent) }),
-      cell([head("AMOUNT (USD)", AlignmentType.RIGHT)], w[1], { fill: t.accent, borders: allBorders(t.accent) }),
-    ] }),
-    ...inv.lines.map(l => new TableRow({ height: { value: inv.lines.length > 1 ? 420 : 600, rule: "atLeast" }, children: [
-      cell([para([run(l.description, t)], { after: 0 })], w[0], { borders: allBorders("D1D5DB"), valign: VerticalAlignTable.CENTER }),
-      cell([para([run(money(l.amount), t)], { align: AlignmentType.RIGHT, after: 0 })], w[1], { borders: allBorders("D1D5DB"), valign: VerticalAlignTable.CENTER }),
-    ] })),
-    new TableRow({ children: [
-      cell([para([run("TOTAL", t, { bold: true, size: 22 })], { align: AlignmentType.RIGHT, after: 0 })], w[0], { fill: t.soft, borders: allBorders("D1D5DB") }),
-      cell([para([run(`USD ${money(inv.amount)}`, t, { bold: true, size: 22, color: t.accent })], { align: AlignmentType.RIGHT, after: 0 })], w[1], { fill: t.soft, borders: allBorders("D1D5DB") }),
-    ] }),
-  ], w);
-  const walletBox = inv.wallet ? [spacer(300), table([new TableRow({ children: [cell([
-    label("PAYMENT WALLET", t),
-    para([run(`${inv.wallet.label} :  `, t, { bold: true, size: 20 }), run(inv.wallet.address, t, { size: 20, font: "Consolas" })], { after: 0 }),
-  ], W, { fill: t.soft, borders: allBorders(t.accent, 12), margins: { top: 160, bottom: 160, left: 240, right: 240 } })] })], [W])] : [];
-
-  return [
-    twoBlocks("BILL TO", [para([run(inv.client.name, t, { bold: true, size: 22 })], { after: 40 }), ...lines(inv.client.address, t, { size: 20 }),
-      ...(inv.client.contact ? [para([run(inv.client.contact, t, { size: 20, color: t.muted })], { after: 0 })] : [])],
-    "INVOICE DETAILS", [["Invoice No:", inv.number], ["Date:", displayDate(inv.date)]], t, W),
-    spacer(300),
-    items,
-    ...walletBox,
-  ];
-}
-
-/**
- * The full Classic invoice for the body of an uploaded letterhead, W twips wide: orange bar, INVOICE title,
- * Bill To / Invoice Details, line table with orange header row and TOTAL, payment wallet card
- * and an orange thank-you band. The issuer's logo and details come from the letterhead's own header and footer.
- */
-export async function letterheadBodyDocx(inv: FromInvoice, W: number): Promise<Buffer> {
-  const t = ORANGE;
-  // The letterhead's header already names the company: the title row is just INVOICE (number and date follow below).
-  const title = para([run("INVOICE", t, { bold: true, size: 52, color: t.accent })], { align: AlignmentType.RIGHT, after: 0 });
-  const thanks = table([new TableRow({ children: [cell([
-    para([run(`Thank you for your business${inv.sender.contact ? `  ·  ${inv.sender.contact}` : ""}`, t, { bold: true, size: 18, color: "FFFFFF" })], { align: AlignmentType.CENTER, after: 0 }),
-  ], W, { fill: t.accent, margins: { top: 80, bottom: 80, left: 120, right: 120 } })] })], [W]);
-  return Packer.toBuffer(new Document({ sections: [{ children: [
-    bar(t, 160, W),
-    spacer(160),
-    title,
-    divider(t),
-    ...classicBody(inv, t, W),
-    spacer(360),
-    thanks,
-  ] }] }));
-}
-
+/** SALES invoice: Model 01–50, or Classic — the original String Fintech invoice (templates/classic-invoice.docx), filled in. */
 export async function fromInvoiceDocx(inv: FromInvoice): Promise<Buffer> {
   const spec = layoutSpec(inv.sender.layout ?? "classic");
   if (spec) return modelDocx(spec, fromModel(inv), { ...ORANGE, accent: MODEL_PALETTES[spec.palette].accent, soft: MODEL_PALETTES[spec.palette].soft });
-  const t = ORANGE;
-  const doc = document(t, [
-    bar(t),
-    spacer(160),
-    header(inv.sender, "INVOICE", t),
-    divider(t),
-    ...classicBody(inv, t, CONTENT),
-  ], `Thank you for your business${inv.sender.contact ? `  ·  ${inv.sender.contact}` : ""}`);
-  return Packer.toBuffer(doc);
+  return classicInvoiceDocx(inv);
 }
 
 // ── TO: daily payments record (teal) ──────────────────────────────────

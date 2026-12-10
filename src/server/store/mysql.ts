@@ -190,12 +190,6 @@ const SCHEMA = [
     text VARCHAR(500) NOT NULL,
     created_at DATETIME(3) NOT NULL
   ) ENGINE=InnoDB`,
-  `CREATE TABLE IF NOT EXISTS invoice_letterheads (
-    party_id INT PRIMARY KEY,
-    file_name VARCHAR(200) NOT NULL,
-    docx LONGBLOB NOT NULL,
-    updated_at DATETIME(3) NOT NULL
-  ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS app_settings (
     name VARCHAR(100) PRIMARY KEY,
     value TEXT NOT NULL,
@@ -582,23 +576,6 @@ export class MysqlStore implements Store {
     const saved = await this.getInvoiceParty(id);
     if (!saved) throw new Error("Profile not found");
     return saved;
-  }
-  async listLetterheads() {
-    const [rows] = await this.pool.query<Row[]>("SELECT party_id, file_name FROM invoice_letterheads ORDER BY party_id");
-    return rows.map(r => ({ partyId: Number(r.party_id), fileName: String(r.file_name) }));
-  }
-  async getLetterhead(partyId: number) {
-    const [rows] = await this.pool.execute<Row[]>("SELECT file_name, docx FROM invoice_letterheads WHERE party_id = ?", [partyId]);
-    return rows[0] ? { fileName: String(rows[0].file_name), docx: rows[0].docx as Buffer } : null;
-  }
-  async saveLetterhead(partyId: number, file: { fileName: string; docx: Buffer } | null) {
-    if (!file) {
-      await this.pool.execute("DELETE FROM invoice_letterheads WHERE party_id = ?", [partyId]);
-      return;
-    }
-    await this.pool.execute(
-      "INSERT INTO invoice_letterheads (party_id, file_name, docx, updated_at) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE file_name = VALUES(file_name), docx = VALUES(docx), updated_at = VALUES(updated_at)",
-      [partyId, file.fileName, file.docx, new Date()]);
   }
   async deleteInvoiceParty(id: number) {
     await this.pool.execute("UPDATE invoice_parties SET deleted_at = ? WHERE id = ?", [new Date(), id]);

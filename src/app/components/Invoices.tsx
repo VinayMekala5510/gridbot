@@ -257,7 +257,7 @@ function ModelPicker({ value, onPick, mode, senderId, disabled }: {
   );
 }
 
-function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal = false, mode = "from", saved, letterheads = {} }: {
+function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal = false, mode = "from", saved }: {
   kind: InvoicePartyKind; parties: InvoiceParty[]; value: number | null;
   onChange: (id: number) => void; reload: () => Promise<void>; notify: Notify;
   /** Dropdown + Edit only (no Add, no bulk import). */
@@ -266,8 +266,6 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
   mode?: InvoiceMode;
   /** The last uploaded list of this kind (from the server, so its × survives a page reload). */
   saved?: UploadedList;
-  /** Our Company id → uploaded letterhead file name. */
-  letterheads?: Record<number, string>;
 }) {
   const [edit, setEdit] = useState<Partial<InvoiceParty> | null>(null);
   const [bulk, setBulk] = useState(false);
@@ -355,38 +353,6 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
     }
   }
 
-  /** Classic letterhead (.docx) of the selected company. */
-  async function uploadLetterhead(file: File | undefined) {
-    if (!file || !current) return;
-    if (!/.docx$/iu.test(file.name)) return notify("error", "The letterhead must be a Word .docx file (not .doc or PDF).");
-    if (file.size > 5 * 1024 * 1024) return notify("error", "The letterhead must be 5 MB or smaller.");
-    setBusy(true);
-    try {
-      const data = (await readFile(file)).replace(/^data:[^,]*,/u, "");
-      await api(`/api/invoices/parties/${current.id}/letterhead`, "POST", { fileName: file.name, data });
-      await reload();
-      notify("ok", `Letterhead saved: ${current.name}'s Classic invoices now use ${file.name}.`);
-    } catch (err) {
-      notify("error", (err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function removeLetterhead() {
-    if (!current || !window.confirm(`Remove the letterhead of ${current.name}? Its Classic invoices go back to the built-in orange design. Past invoices are kept.`)) return;
-    setBusy(true);
-    try {
-      await api(`/api/invoices/parties/${current.id}/letterhead`, "DELETE");
-      await reload();
-      notify("ok", "Letterhead removed.");
-    } catch (err) {
-      notify("error", (err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   /** × on the uploaded list: removes the profiles that file saved, so a new list can replace it. */
   async function removeList() {
     if (!listFile?.ids?.length) return;
@@ -444,21 +410,6 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
       {kind === "sender" && current && !edit && !bulk && (
         <Field label="Document Model (every invoice and voucher this company issues)">
           <ModelPicker value={current.layout ?? "classic"} onPick={l => void setModel(l)} mode={mode} senderId={current.id} disabled={busy} />
-        </Field>
-      )}
-      {kind === "sender" && current && !edit && !bulk && !minimal && (
-        <Field label="Classic letterhead (.docx): Classic invoices are filled into this file — its header, logo, colours and footer are kept">
-          <div className="inline wrap">
-            {letterheads[current.id]
-              ? <FileChip file={{ name: letterheads[current.id], detail: (current.layout ?? "classic") === "classic" ? "used for Classic" : "used when the model is Classic" }}
-                  disabled={busy} removeLabel="Remove this letterhead" onRemove={() => void removeLetterhead()} />
-              : <span className="muted small">None — Classic uses the built-in orange design.</span>}
-            <label className="btn secondary file-btn">
-              {busy ? "Saving…" : letterheads[current.id] ? "Replace letterhead" : "⇪ Upload Classic Letterhead (.docx)"}
-              <input type="file" accept=".docx" hidden disabled={busy}
-                onChange={e => { void uploadLetterhead(e.target.files?.[0]); e.target.value = ""; }} />
-            </label>
-          </div>
         </Field>
       )}
       {edit && (
@@ -688,7 +639,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   return (
     <div className="form-grid">
       <Card title="From / Bill To" icon="✉">
-        <PartyPicker kind="sender" parties={senders} value={senderId} onChange={setSenderId} reload={reload} notify={notify} saved={setup.lists?.sender} letterheads={setup.letterheads ?? {}} />
+        <PartyPicker kind="sender" parties={senders} value={senderId} onChange={setSenderId} reload={reload} notify={notify} saved={setup.lists?.sender} />
         <PartyPicker kind="client" parties={clients} value={clientId} onChange={changeBillTo} reload={reload} notify={notify} saved={setup.lists?.client} />
       </Card>
       <Card title="Payment wallet" icon="◈">

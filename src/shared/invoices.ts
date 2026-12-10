@@ -89,7 +89,7 @@ export function modelPalette(id: DocLayout): { name: string; accent: string; sof
 const modelId = (n: number) => `m${String(n).padStart(2, "0")}` as DocLayout;
 
 export const DOC_LAYOUTS: { id: DocLayout; name: string; hint: string }[] = [
-  { id: "classic", name: "Classic (current design)", hint: "Logo and name left, big title right; two-column details; coloured table header; wallet card at the bottom. Calibri." },
+  { id: "classic", name: "Classic (original String Fintech invoice)", hint: "Your original invoice: logo top right, company and address left, \"Invoice\" right; double orange rules around Bill To; yellow DESCRIPTION | AMOUNT (USD) header; Total row; Wallet Details. Arial and Calibri." },
   ...Array.from({ length: MODEL_COUNT }, (_, k) => {
     const id = modelId(k + 1);
     const s = layoutSpec(id)!;
@@ -228,8 +228,6 @@ export interface InvoiceSetup {
   lineDefault: string;
   /** The last company list uploaded per kind (kept across reloads until it is removed). */
   lists: Partial<Record<InvoicePartyKind, UploadedList>>;
-  /** Our Company id → file name of its uploaded letterhead (.docx); Classic invoices are filled into it. */
-  letterheads: Record<number, string>;
 }
 
 /** An uploaded company list: its file name, import counts and the profiles it saved that still exist. */

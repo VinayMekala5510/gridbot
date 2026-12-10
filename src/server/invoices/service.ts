@@ -6,8 +6,6 @@ import { cleanPrefix, isDocLayout, isIsoDate, lineDescriptions, nextCounters, nu
 import type { DayPayment, DocLayout, DayRecord, FromRow, LineSource, WalletDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, UploadedList, WalletLink } from "../../shared/invoices";
 import type { Store } from "../store/types";
 import { dayRecordDocx, fromInvoiceDocx, readLogo } from "./docx";
-import type { FromInvoice } from "./docx";
-import { checkLetterhead, fillLetterhead, LetterheadError } from "./letterhead";
 import {
   dayTotal, dayWallets, groupByDate, readTable, readUpload, rowsToDescriptions, rowsToParties, rowsToSales, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx,
   SheetError,
@@ -116,7 +114,6 @@ export class InvoiceService {
       descriptions: await this.store.listInvoiceDescriptions(),
       lineDefault: await this.lineDefault(),
       lists: await this.lists(),
-      letterheads: Object.fromEntries((await this.store.listLetterheads()).map(l => [l.partyId, l.fileName])),
     };
   }
 
@@ -509,7 +506,7 @@ export class InvoiceService {
     const batchId = this.batchId();
     const out: InvoiceHistoryRow[] = [];
     for (const r of prepared) {
-      const docx = await this.invoiceDocx({ sender: r.sender, client: r.client, number: r.number, date: r.date, lines: r.lines, amount: r.amount, wallet: r.wallet });
+      const docx = await fromInvoiceDocx({ sender: r.sender, client: r.client, number: r.number, date: r.date, lines: r.lines, amount: r.amount, wallet: r.wallet });
       out.push(await this.store.insertInvoice({
         mode: "from", batchId, number: r.number, date: r.date, issuer: r.sender.name, billTo: r.client.name,
         description: r.description, total: r.amount, fileName: `Invoice_${safe(r.number)}_${safe(r.client.name)}_${r.date}.docx`, docx,
@@ -565,35 +562,6 @@ export class InvoiceService {
     return { batchId, invoices: out };
   }
 
-  /** Saves an Our Company's letterhead (.docx); its Classic invoices are filled into it. */
-  async saveLetterhead(partyId: number, fileName: string, base64: string): Promise<{ fileName: string }> {
-    await this.party(partyId, "sender", "Our Company");
-    const docx = Buffer.from(base64, "base64");
-    if (!/\.docx$/iu.test(fileName)) throw new InvoiceError("The letterhead must be a Word .docx file");
-    try {
-      await checkLetterhead(docx);
-    } catch (err) {
-      if (err instanceof LetterheadError) throw new InvoiceError(err.message);
-      throw err;
-    }
-    const name = fileName.replace(/^.*[\\/]/u, "").slice(0, 200);
-    await this.store.saveLetterhead(partyId, { fileName: name, docx });
-    return { fileName: name };
-  }
-
-  async removeLetterhead(partyId: number): Promise<void> {
-    await this.store.saveLetterhead(partyId, null);
-  }
-
-  /** SALES invoice: Classic goes into the issuer's letterhead when one is uploaded; otherwise its own design. */
-  private async invoiceDocx(inv: FromInvoice): Promise<Buffer> {
-    if ((inv.sender.layout ?? "classic") === "classic" && inv.sender.id) {
-      const letterhead = await this.store.getLetterhead(inv.sender.id);
-      if (letterhead) return fillLetterhead(letterhead.docx, inv);
-    }
-    return fromInvoiceDocx(inv);
-  }
-
   /** A sample document in a layout, issued by an Our Company profile (nothing is saved). */
   async layoutPreview(mode: InvoiceMode, layout: DocLayout, senderId?: number): Promise<{ fileName: string; docx: Buffer }> {
     await this.init();
@@ -602,7 +570,7 @@ export class InvoiceService {
     const to: InvoiceParty = { id: 0, kind: mode === "from" ? "client" : "vendor", name: "Sample Recipient Ltd", address: "1 Example Street, Sample City", contact: "", prefix: "", logo: null, layout: "classic", createdAt: 0 };
     const date = new Date().toISOString().slice(0, 10);
     const docx = mode === "from"
-      ? await this.invoiceDocx({
+      ? await fromInvoiceDocx({
         sender: issuer, client: to, number: "SAMPLE-001", date, amount: "175",
         lines: [{ description: "Advertising Services", amount: "125" }, { description: "Sample line 2", amount: "50" }],
         wallet: { label: "USDT (TRC20)", address: "TSampleWalletAddress000000000000000" },

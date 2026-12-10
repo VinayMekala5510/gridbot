@@ -190,11 +190,6 @@ export interface Store {
   /** Creates (no id) or updates a party; logo / prefix undefined keep the current value. */
   saveInvoiceParty(p: { id?: number; kind: InvoicePartyKind; name: string; address: string; contact: string; logo?: string | null; prefix?: string; layout?: DocLayout }): Promise<InvoiceParty>;
   deleteInvoiceParty(id: number): Promise<void>;
-  /** Letterhead .docx of an Our Company profile (Classic invoices are filled into it). */
-  listLetterheads(): Promise<{ partyId: number; fileName: string }[]>;
-  getLetterhead(partyId: number): Promise<{ fileName: string; docx: Buffer } | null>;
-  /** null removes it. */
-  saveLetterhead(partyId: number, file: { fileName: string; docx: Buffer } | null): Promise<void>;
   listInvoiceWallets(): Promise<InvoiceWallet[]>;
   saveInvoiceWallet(w: { id?: number; label: string; address: string }): Promise<InvoiceWallet>;
   deleteInvoiceWallet(id: number): Promise<void>;

@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import JSZip from "jszip";
-import { Document, Footer, Header, Packer, Paragraph, TextRun } from "docx";
 import {
   addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, MODEL_PALETTES, modelPalette, nextCounters, numberRows, parseDocLayout, prefixNumber,
 } from "../src/shared/invoices";
 import { dayRecordDocx, fromInvoiceDocx } from "../src/server/invoices/docx";
-import { fillLetterhead } from "../src/server/invoices/letterhead";
+import { dayParts } from "../src/server/invoices/classic";
 import { InvoiceError, InvoiceService } from "../src/server/invoices/service";
 import {
   dayTotal, dayWallets, groupByDate, parseAmount, parseDate, readCsv, readTable, readUpload, rowsToParties, rowsToPayments, rowsToSales,
@@ -70,10 +69,10 @@ test(".docx builders produce Word files with the key text", async () => {
     wallet: { label: "SOL", address: "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d" },
   } as Parameters<typeof fromInvoiceDocx>[0]);
   const t1 = await docText(from);
-  // No logo uploaded: no image and no initials badge, the text starts with the company name.
-  assert.equal(Object.keys((await JSZip.loadAsync(from)).files).filter(n => n.startsWith("word/media/")).length, 0);
+  // Classic: the original String Fintech invoice (its logo stays in the header), amounts written as in the original.
+  assert.ok((await JSZip.loadAsync(from)).file("word/media/image2.png"));
   assert.ok(t1.trimStart().startsWith("STRING FINTECH HK LTD."), t1.slice(0, 40));
-  for (const s of ["INVOICE", "INV-0007", "BILL TO", "7searchppc", "Advertising services", "1,500.00", "PAYMENT WALLET", "2wPsp7"]) assert.ok(t1.includes(s), s);
+  for (const s of ["Invoice", "INV-0007", "Bill To", "7searchppc", "Advertising services", "1500", "Wallet Details:", "SOL", "2wPsp7"]) assert.ok(t1.includes(s), s);
 
   const day = await dayRecordDocx({
     company: { name: "STRING FINTECH HK LTD.", address: "HK", contact: "info@stringfintech.com", logo: null },
@@ -462,7 +461,7 @@ test("descriptions list and line rule: line 1 Advertising Services, lines 2+ pic
   const gen = await inv.generateFrom({ ...req, rows: pickRows(sales.rows) });
   assert.deepEqual(gen.invoices.map(i => [i.total, i.description]), [["175", "Advertising Services"], ["70", "Advertising Services"]]);
   const sx = await docText((await inv.file(gen.invoices[0].id))!.docx);
-  assert.ok(["Advertising Services", "Hosting Services", "100.00", "50.00", "USD 175.00"].every(t => sx.includes(t)));
+  assert.ok(["Advertising Services", "Hosting Services", "100", "50", "Total", "$175"].every(t => sx.includes(t)));
   // A single-line invoice with a blank description gets Advertising Services.
   const one = await inv.generateFrom({ ...req, rows: [{ number: "X-1", date: "2026-12-05", description: " ", amount: "9", walletId: null }] });
   assert.equal(one.invoices[0].description, "Advertising Services");
@@ -544,7 +543,7 @@ test("one document per wallet per date; a wallet's lines 2+ fill from the file, 
 
 test("document layouts: Classic + Model 01–50, all different, chosen per Our Company profile", async () => {
   assert.equal(DOC_LAYOUTS.length, 51);
-  assert.deepEqual(DOC_LAYOUTS.slice(0, 3).map(l => [l.id, l.name]), [["classic", "Classic (current design)"], ["m01", "Model 01"], ["m02", "Model 02"]]);
+  assert.deepEqual(DOC_LAYOUTS.slice(0, 3).map(l => [l.id, l.name]), [["classic", "Classic (original String Fintech invoice)"], ["m01", "Model 01"], ["m02", "Model 02"]]);
   assert.equal(DOC_LAYOUTS[50].name, "Model 50");
   const specs = DOC_LAYOUTS.slice(1).map(l => layoutSpec(l.id)!);
   assert.equal(new Set(specs.map(s => `${s.header}-${s.details}-${s.table}`)).size, 50, "structures differ");
@@ -576,10 +575,14 @@ test("document layouts: Classic + Model 01–50, all different, chosen per Our C
       const zip = await JSZip.loadAsync(docx);
       const xml = await zip.file("word/document.xml")!.async("string");
       const text = xml.replace(/<[^>]+>/gu, "");
-      for (const s of [sender.name, "Sample Recipient Ltd", "SAMPLE-001", "Advertising Services", "Sample line 2", "125.00", "50.00", "175.00",
-        mode === "from" ? "BILL TO" : "PAID TO", mode === "from" ? "INVOICE" : "PAYMENT VOUCHER", "PAYMENT WALLET"]) {
+      const original = id === "classic" && mode === "from"; // the original String Fintech invoice (see the Classic tests)
+      for (const s of original
+        ? [sender.name, "Sample Recipient Ltd", "SAMPLE-001", "Advertising Services", "Sample line 2", "125", "50", "$175", "Bill To", "Invoice", "Wallet Details:"]
+        : [sender.name, "Sample Recipient Ltd", "SAMPLE-001", "Advertising Services", "Sample line 2", "125.00", "50.00", "175.00",
+          mode === "from" ? "BILL TO" : "PAID TO", mode === "from" ? "INVOICE" : "PAYMENT VOUCHER", "PAYMENT WALLET"]) {
         assert.ok(text.includes(s), `${id}/${mode}: ${s}`);
       }
+      if (original) continue;
       const font = layoutSpec(id)?.font ?? "Calibri";
       assert.ok((await zip.file("word/styles.xml")!.async("string")).includes(font), `${id}: font ${font}`);
       assert.ok(!/<\/w:tbl><\/w:tc>/u.test(xml), `${id}/${mode}: a table cell ends with a table`);
@@ -705,88 +708,61 @@ test("uploaded company lists are kept for the × after a reload; removing them c
   assert.ok(lists.client);
 });
 
-/** A letterhead like the user's: header + footer text, a line in the body, its own margins. */
-async function sampleLetterhead(): Promise<Buffer> {
-  return Packer.toBuffer(new Document({ sections: [{
-    properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 1800, bottom: 1440, left: 1134, right: 1134 } } },
-    headers: { default: new Header({ children: [new Paragraph({ children: [new TextRun({ text: "LETTERHEAD HEADER", color: "E85D04" })] })] }) },
-    footers: { default: new Footer({ children: [new Paragraph({ children: [new TextRun("LETTERHEAD FOOTER")] })] }) },
-    children: [new Paragraph({ children: [new TextRun("Letterhead body line")] })],
-  }] }));
-}
 
-test("Classic letterhead: Classic invoices are filled into the uploaded .docx; other models and removal use the built-in design", async () => {
-  const inv = new InvoiceService(oneClientStore());
-  const setup = await inv.setup();
-  const sender = setup.parties.sender[0];
-  const client = setup.parties.client[0];
-  assert.deepEqual(setup.letterheads, {});
-  await assert.rejects(inv.saveLetterhead(sender.id, "lh.pdf", b64("x")), /\.docx/u);
-  await assert.rejects(inv.saveLetterhead(sender.id, "lh.docx", Buffer.from("not a zip").toString("base64")), /Word \.docx/u);
-  await assert.rejects(inv.saveLetterhead(client.id, "lh.docx", (await sampleLetterhead()).toString("base64")), InvoiceError);
-  assert.deepEqual(await inv.saveLetterhead(sender.id, "C:\\fakepath\\String Letterhead.docx", (await sampleLetterhead()).toString("base64")), { fileName: "String Letterhead.docx" });
-  assert.deepEqual((await inv.setup()).letterheads, { [sender.id]: "String Letterhead.docx" });
+const docParts = async (docx: Buffer, part = "word/document.xml") => {
+  const xml = await (await JSZip.loadAsync(docx)).file(part)!.async("string");
+  return { xml, text: xml.replace(/<[^>]+>/gu, "") };
+};
 
-  const row = { number: "LH-1", date: "2026-12-01", description: "Advertising Services", amount: "125.5", walletId: setup.wallets[0].id };
-  const out = await inv.generateFrom({ senderId: sender.id, clientId: client.id, rows: [row] });
-  assert.equal(out.invoices[0].fileName, `Invoice_LH-1_${client.name.replace(/[^A-Za-z0-9._-]+/gu, "_")}_2026-12-01.docx`);
-  const zip = await JSZip.loadAsync((await inv.file(out.invoices[0].id)).docx);
-  const xml = await zip.file("word/document.xml")!.async("string");
-  const text = xml.replace(/<[^>]+>/gu, "");
-  for (const s of ["Letterhead body line", "INVOICE", "BILL TO", client.name, "LH-1", "Advertising Services", "125.50", "PAYMENT WALLET", setup.wallets[0].address]) {
-    assert.ok(text.includes(s), s);
+test("Classic = the original String Fintech invoice, filled in (company, Bill To, number, date, lines, total, wallet)", async () => {
+  assert.deepEqual(dayParts("2024-08-14"), { day: "14", ord: "th", month: "August", year: "2024" });
+  assert.deepEqual([1, 2, 3, 11, 12, 13, 21, 22, 23, 31].map(d => dayParts(`2026-01-${String(d).padStart(2, "0")}`).ord),
+    ["st", "nd", "rd", "th", "th", "th", "st", "nd", "rd", "st"]);
+
+  const sender = { id: 1, kind: "sender" as const, name: "STRING FINTECH HK LTD.", address: "3/F, Chinachem Tower 34-37 Connaught Road Central, Central Hong Kong.", contact: "852-65385852", prefix: "", logo: null, layout: "classic" as const, createdAt: 0 };
+  const client = { ...sender, id: 2, kind: "client" as const, name: "Acme & Co <Ltd>", address: "91 Example Road, London\nSW1 1AA", contact: "" };
+  const docx = await fromInvoiceDocx({
+    sender, client, number: "SFHK-157", date: "2024-08-14", amount: "175.5",
+    lines: [{ description: "Large Rectangle Ad (336x280) CPM", amount: "125.5" }, { description: "Marketing Services", amount: "50" }],
+    wallet: { label: "TRX", address: "TWalletAddress123" },
+  });
+  const { xml, text } = await docParts(docx);
+  assert.ok(!/\{\{/u.test(xml), "no token left");
+  for (const s of ["STRING FINTECH HK LTD.", "Address: 3/F, Chinachem Tower", "Ph: 852-65385852", "Invoice", "Bill To", "Acme &amp; Co &lt;Ltd&gt;", "91 Example Road, London", "SW1 1AA",
+    "Invoice Number:", "SFHK-157", "Date:", "DESCRIPTION", "AMOUNT", "Large Rectangle Ad (336x280) CPM", "125.5", "Marketing Services", "50", "Total", "$", "175.5", "Wallet Details:", "TRX", "TWalletAddress123"]) {
+    assert.ok(xml.includes(s) || text.includes(s), s);
   }
-  assert.ok(text.indexOf("Letterhead body line") < text.indexOf("BILL TO"), "invoice comes after the letterhead's own body");
-  assert.ok(/<w:pgMar[^>]*w:left="1134"/u.test(xml), "the letterhead's margins are kept");
-  assert.equal((xml.match(/<w:body>/gu) ?? []).length, 1);
-  assert.equal((xml.match(/<w:sectPr/gu) ?? []).length, 1);
-  const parts = Object.keys(zip.files).join(" ");
-  assert.ok((await zip.file(/word\/header\d*\.xml/u)[0].async("string")).includes("LETTERHEAD HEADER"), parts);
-  assert.ok((await zip.file(/word\/footer\d*\.xml/u)[0].async("string")).includes("LETTERHEAD FOOTER"));
-  // Tables fit the letterhead's text width (11906 − 2 × 1134).
-  assert.ok(xml.includes('w:w="9638"'), "full-width tables use the letterhead's width");
-
-  // Another model ignores the letterhead; the preview sample uses it for Classic.
-  await inv.saveParty({ id: sender.id, kind: "sender", name: sender.name, address: sender.address, contact: sender.contact, layout: "m03" });
-  const m3 = await inv.generateFrom({ senderId: sender.id, clientId: client.id, rows: [{ ...row, number: "LH-2" }] });
-  const m3xml = await (await JSZip.loadAsync((await inv.file(m3.invoices[0].id)).docx)).file("word/document.xml")!.async("string");
-  assert.ok(!m3xml.includes("Letterhead body line"));
-  const sample = await inv.layoutPreview("from", "classic", sender.id);
-  assert.ok((await (await JSZip.loadAsync(sample.docx)).file("word/document.xml")!.async("string")).includes("Letterhead body line"));
-
-  await inv.removeLetterhead(sender.id);
-  assert.deepEqual((await inv.setup()).letterheads, {});
-  const plain = await inv.layoutPreview("from", "classic", sender.id);
-  assert.ok(!(await (await JSZip.loadAsync(plain.docx)).file("word/document.xml")!.async("string")).includes("Letterhead body line"));
+  // Date written as in the original: 14 + superscript "th" + August 2024.
+  assert.ok(/14<\/w:t>.*?<w:vertAlign w:val="superscript"\/>.*?th<\/w:t>.*?August<\/w:t>.*?2024</su.test(xml));
+  // One row per line, in order; the original's other rows are gone.
+  assert.ok(text.indexOf("Large Rectangle") < text.indexOf("Marketing Services") && text.indexOf("Marketing Services") < text.indexOf("Total"));
+  assert.equal((xml.match(/Large Rectangle/gu) ?? []).length, 1);
+  for (const old of ["ARISEPEAK", "Battersea", "SFHK-156", "291240", "TPoE"]) assert.ok(!xml.includes(old), old);
+  // The original look: yellow header row, double orange rules, red wallet address, Arial; logo kept in the header.
+  const zip = await JSZip.loadAsync(docx);
+  assert.ok(zip.file("word/media/image2.png"), "String Fintech logo kept");
+  assert.ok((await zip.file("word/header1.xml")!.async("string")).includes("<w:drawing>"));
+  const footer = (await docParts(docx, "word/footer1.xml")).text;
+  assert.ok(footer.includes("STRING FINTECH HK LTD.") && footer.includes("3/F, Chinachem Tower") && footer.includes("Ph: 852-65385852"));
+  assert.ok(!zip.file("word/embeddings/oleObject1.bin"));
 });
 
-test("Classic letterhead: the full orange Classic body is kept even when the letterhead's own styles would restyle it", async () => {
-  // A letterhead whose Normal style is justified with big spacing and whose default table style draws a black grid.
-  const lz = await JSZip.loadAsync(await sampleLetterhead());
-  const styles = await lz.file("word/styles.xml")!.async("string");
-  lz.file("word/styles.xml", styles.replace("</w:styles>",
-    `<w:style w:type="table" w:default="1" w:styleId="BlackGrid"><w:name w:val="Black Grid"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="12" w:color="000000"/><w:insideH w:val="single" w:sz="12" w:color="000000"/></w:tblBorders></w:tblPr></w:style></w:styles>`));
-  const template = await lz.generateAsync({ type: "nodebuffer" });
-  const header = await lz.file(/word\/header\d*\.xml/u)[0].async("string");
+test("Classic for another company: its own name, address, e-mail and logo (or no logo); no wallet = no Wallet Details", async () => {
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAEElEQVR4nGP4z8DAwMDAAAAOBAEBf1JqzQAAAABJRU5ErkJggg==";
+  const base = { id: 3, kind: "sender" as const, name: "Other Co", address: "1 Main St", contact: "billing@other.example", prefix: "", logo: png, layout: "classic" as const, createdAt: 0 };
+  const client = { ...base, id: 4, kind: "client" as const, name: "Client", address: "", contact: "", logo: null };
+  const inv = { sender: base, client, number: "OC-1", date: "2026-12-01", amount: "10", lines: [{ description: "Service", amount: "10" }], wallet: null };
+  const withLogo = await JSZip.loadAsync(await fromInvoiceDocx(inv));
+  assert.ok(withLogo.file("word/media/logo.png") && !withLogo.file("word/media/image2.png"), "String Fintech logo replaced");
+  assert.ok((await withLogo.file("word/_rels/header1.xml.rels")!.async("string")).includes("media/logo.png"));
+  const hdr = await withLogo.file("word/header1.xml")!.async("string");
+  const [, cx, cy] = /<wp:extent cx="(\d+)" cy="(\d+)"/u.exec(hdr)!;
+  assert.equal(Number(cx), Number(cy) * 2, "width follows the 2:1 logo");
+  const body = await withLogo.file("word/document.xml")!.async("string");
+  assert.ok(body.includes("Other Co") && body.includes("billing@other.example") && !body.includes("Ph: billing"));
+  assert.ok(!body.includes("Wallet Details"), "no wallet table");
+  assert.ok(!body.includes("STRING FINTECH"));
 
-  const party = { id: 1, kind: "sender" as const, name: "STRING FINTECH HK LTD.", address: "HK", contact: "info@stringfintech.com", prefix: "", logo: null, layout: "classic" as const, createdAt: 0 };
-  const out = await fillLetterhead(template, {
-    sender: party, client: { ...party, id: 2, kind: "client", name: "7searchppc", address: "CA" }, number: "7SP-001", date: "2026-12-01", amount: "175",
-    lines: [{ description: "Advertising Services", amount: "125" }, { description: "Line 2", amount: "50" }], wallet: { label: "SOL", address: "WalletXYZ" },
-  });
-  const z = await JSZip.loadAsync(out);
-  const xml = await z.file("word/document.xml")!.async("string");
-  const outStyles = await z.file("word/styles.xml")!.async("string");
-  // Header untouched; invoice styles added once; every invoice paragraph and table uses them.
-  assert.equal(await z.file(/word\/header\d*\.xml/u)[0].async("string"), header);
-  assert.equal((outStyles.match(/w:styleId="GridbotInvoice"/gu) ?? []).length, 1);
-  assert.ok(outStyles.includes('w:styleId="GridbotInvoiceTable"') && outStyles.includes('w:styleId="BlackGrid"'));
-  const body = xml.slice(xml.indexOf("Letterhead body line"));
-  assert.equal((body.match(/<w:tbl>/gu) ?? []).length, (body.match(/<w:tblStyle w:val="GridbotInvoiceTable"\/>/gu) ?? []).length);
-  assert.equal((body.match(/<w:p>/gu) ?? []).length - 0, (body.match(/<w:pStyle w:val="GridbotInvoice"\/>/gu) ?? []).length);
-  // The Classic look: orange bar, title, coloured header row, tinted TOTAL row, wallet card, thank-you band.
-  for (const s of ['w:fill="F97316"', 'w:fill="FFF7ED"', 'w:color w:val="FFFFFF"', "INVOICE", "BILL TO", "INVOICE DETAILS", "DESCRIPTION", "TOTAL", "USD 175.00", "PAYMENT WALLET", "WalletXYZ", "Thank you for your business"]) {
-    assert.ok(xml.includes(s), s);
-  }
-  assert.ok((xml.match(/w:fill="F97316"/gu) ?? []).length >= 4, "bar, two header cells and the thank-you band are orange");
+  const noLogo = await JSZip.loadAsync(await fromInvoiceDocx({ ...inv, sender: { ...base, logo: null } }));
+  assert.ok(!(await noLogo.file("word/header1.xml")!.async("string")).includes("<w:drawing>"), "no logo drawn");
 });
