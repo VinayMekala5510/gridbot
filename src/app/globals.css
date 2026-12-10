@@ -476,13 +476,11 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 
 /* Invoices */
 .invoice-brand { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 22px; margin: 0 0 18px; }
-.invoice-brand .invoice-builder-title { margin: 0; }
 .invoice-brand-logo { height: 68px; width: auto; max-width: 100%; display: block; }
 .invoice-brand-logo.on-light { display: none; }
 :root[data-theme="light"] .invoice-brand-logo.on-light { display: block; }
 :root[data-theme="light"] .invoice-brand-logo.on-dark { display: none; }
 @media (max-width: 560px) { .invoice-brand-logo { height: 48px; } }
-.invoice-builder-title { display: inline-block; margin: 0 0 18px; padding: 10px 26px; border-radius: 12px; background: #ea580c; color: #fff; font-size: 16px; font-weight: 800; letter-spacing: .04em; }
 .invoice-mode { margin-bottom: 18px; }
 .invoice-mode { border-width: 2px; border-radius: 12px; }
 .invoice-mode button { min-width: 150px; padding: 12px 30px; font-size: 15px; font-weight: 800; letter-spacing: .08em; }
