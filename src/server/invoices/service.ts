@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import Decimal from "decimal.js";
 import JSZip from "jszip";
-import { cleanPrefix, isDocLayout, isIsoDate, lineDescriptions, nextCounters, numberRows, prefixNumber, spreadNumber } from "../../shared/invoices";
+import { cleanPrefix, isDocLayout, isIsoDate, lineDescriptions, nextCounters, numberRows, prefixNumber, spreadNumber, walletKey } from "../../shared/invoices";
 import type { DayPayment, DocLayout, DayRecord, FromRow, LineSource, WalletDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, UploadedDescriptions, UploadedList, WalletLink } from "../../shared/invoices";
 import type { Store } from "../store/types";
 import { dayRecordDocx, fromInvoiceDocx, readLogo } from "./docx";
@@ -64,7 +64,7 @@ const positive = (label: string, v: string) => {
 /** The Our Company remembered for the first of these wallets that has one (null = none). */
 function issuer(links: Map<string, InvoiceParty>, wallets: (string | undefined)[]): number | null {
   for (const w of wallets) {
-    const p = w?.trim() ? links.get(w.trim()) : undefined;
+    const p = w?.trim() ? links.get(walletKey(w)) : undefined;
     if (p) return p.id;
   }
   return null;
@@ -244,7 +244,7 @@ export class InvoiceService {
     const out = new Map<string, InvoiceParty>();
     for (const l of await this.store.listWalletLinks(kind)) {
       const p = byId.get(l.partyId) ?? byName.get(l.partyName.trim().toLowerCase());
-      if (p) out.set(l.wallet, p);
+      if (p) out.set(walletKey(l.wallet), p);
     }
     return out;
   }
@@ -360,7 +360,7 @@ export class InvoiceService {
     const issuers = await this.links("co-vendor", await this.store.listInvoiceParties("sender"));
     // A remembered wallet goes to its vendor; new wallets go to "Paid to" (vendorId null = follow the page choice).
     const fill = await this.lineFiller("vendor");
-    const groups = groupByDate(rows, "", description.trim() || "Advertising Services", w => String(linked.get(w.trim())?.id ?? ""));
+    const groups = groupByDate(rows, "", description.trim() || "Advertising Services", w => String(linked.get(walletKey(w))?.id ?? ""));
     const ids = groups.map(g => (g.key ? Number(g.key) : null));
     const numbers = numberRows(ids, partyPrefix(vendors, vendorId), await this.counters("to"), firstNumber);
     const days = groups.map(({ key: _k, ...g }, i) => ({
@@ -393,7 +393,7 @@ export class InvoiceService {
     const clients = await this.store.listInvoiceParties("client");
     const linked = await this.links("client", clients);
     const issuers = await this.links("co-sales", await this.store.listInvoiceParties("sender"));
-    const keyOf = (w: string) => String(linked.get(w.trim())?.id ?? "");
+    const keyOf = (w: string) => String(linked.get(walletKey(w))?.id ?? "");
     const lineFill = await this.lineFiller("client");
     const { rows, warnings } = await this.sheet(async () => rowsToSales(await readTable(fileName, data), fill, fill.combine ?? false, keyOf));
     const ids = rows.map(r => (r.key ? Number(r.key) : null));
@@ -436,7 +436,10 @@ export class InvoiceService {
   async importParties(kind: InvoicePartyKind, fileName: string, base64: string) {
     const data = Buffer.from(base64, "base64");
     if (!data.length) throw new InvoiceError("Nothing to import");
-    const { rows, warnings } = await this.sheet(async () => rowsToParties(await readTable(fileName, data)));
+    const { rows, warnings, walletColumn } = await this.sheet(async () => rowsToParties(await readTable(fileName, data)));
+    if ((kind === "client" || kind === "sender") && !walletColumn) {
+      warnings.push(`No Wallet Address column found — no wallets linked (name it "Wallet Address", "Wallet" or "Address")`);
+    }
     // The Document Model column belongs to Our Company profiles (the issuer's design); other lists ignore it.
     if (kind !== "sender" && rows.some(r => r.layout)) {
       warnings.push("Document Model is read only for Our Company lists — ignored here");
@@ -449,15 +452,25 @@ export class InvoiceService {
     const saved = await this.store.listInvoiceParties(kind);
     let added = 0, updated = 0, unchanged = 0;
     const ids = new Set<number>();
-    const walletOwners = new Map<string, InvoiceParty[]>();
+    const walletOwners = new Map<string, { wallet: string; owners: InvoiceParty[] }>();
     const own = (r: (typeof rows)[number], p: InvoiceParty) => {
+      inFile.set(r.name.trim().toLowerCase(), p);
       for (const w of r.wallets) {
-        const list = walletOwners.get(w) ?? [];
-        if (!list.some(x => x.id === p.id)) list.push(p);
-        walletOwners.set(w, list);
+        const entry = walletOwners.get(walletKey(w)) ?? { wallet: w, owners: [] };
+        if (!entry.owners.some(x => x.id === p.id)) entry.owners.push(p);
+        walletOwners.set(walletKey(w), entry);
       }
     };
+    // A company on several rows (e.g. one row per office): one profile from its first row; every row's wallets are linked to it.
+    const inFile = new Map<string, InvoiceParty>();
+    const repeated = new Map<string, number>();
     for (const r of rows) {
+      const first = inFile.get(r.name.trim().toLowerCase());
+      if (first) {
+        repeated.set(first.name, (repeated.get(first.name) ?? 1) + 1);
+        own(r, first);
+        continue;
+      }
       const old = saved.find(p => p.name.trim().toLowerCase() === r.name.toLowerCase());
       let prefix = r.prefix || old?.prefix || "";
       const owner = prefix ? saved.find(p => p.prefix === prefix && p !== old) : undefined;
@@ -485,9 +498,10 @@ export class InvoiceService {
     // Wallet Address column: wallet → Our Company (pre-fills the issuer) or wallet → Bill To client (pre-fills the
     // client and its numbering) when a payments file has that wallet. A wallet listed under two companies is not
     // linked to either (the file has to say which one).
+    for (const [name, n] of repeated) warnings.push(`${name} is on ${n} rows — saved once (address from its first row); the wallets of all ${n} rows are linked to it`);
     const pairs: { wallet: string; party: InvoiceParty }[] = [];
     const noun = kind === "client" ? "client" : "company";
-    for (const [wallet, owners] of walletOwners) {
+    for (const { wallet, owners } of walletOwners.values()) {
       if (owners.length > 1) warnings.push(`Wallet ${wallet} is listed under ${owners.map(p => p.name).join(" and ")} — not linked; keep it under one ${noun}`);
       else pairs.push({ wallet, party: owners[0] });
     }

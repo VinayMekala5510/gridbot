@@ -1071,3 +1071,58 @@ test("sales invoice numbers: shortcut prefix + non-sequential numbers that never
   const ok = await inv.generateFrom({ senderId: sender, clientId: wbgp.id, rows: pickRows(again.rows).map(r => ({ ...r, number: free })) });
   assert.equal(ok.invoices[0].number, free);
 });
+
+test("Bill To wallets: user's flow — overwrite old links, same company on two rows, headers in other words, case/space in wallets", async () => {
+  const inv = new InvoiceService(oneClientStore());
+  const setup = await inv.setup();
+  const sf = setup.parties.sender.find(p => /STRING FINTECH/u.test(p.name))!;
+  const defaultClient = setup.parties.client[0];
+  const W1 = "TQ5NfrGxyuY1fJ4bKs3tLWxhn5ow4ZWYm1", W2 = "0x52908400098527886E0F7030069857D2E4169EE7", W3 = "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7";
+
+  // Before: invoices generated with the default Bill To remember W1 → that default client.
+  const before = await inv.parseSales("p.csv", b64(`Date,Amount,Address\n01-11-2026,5,${W1}\n`), { ...fill, combine: false, clientId: defaultClient.id });
+  await inv.generateFrom({ senderId: sf.id, clientId: defaultClient.id, rows: pickRows(before.rows) });
+
+  // Bill To Excel: wallet column called "USDT Wallet (TRC20)", FINPR Agency on two rows (London, Hong Kong).
+  const xlsx = await writeXlsx("Clients", [
+    ["company", "Location", "shortcut", "USDT Wallet (TRC20)"],
+    ["FINPR Agency", "London", "FNPR", W1],
+    ["FINPR Agency", "Hong Kong", "", ` ${W2.toLowerCase()} `],
+    ["WebGrow Partners", "Dubai", "WBGP", W3],
+  ], [20, 20, 10, 50]);
+  const r = await inv.importParties("client", "bill-to.xlsx", xlsx.toString("base64"));
+  assert.equal(r.walletLinks, 3, r.warnings.join("|"));
+  assert.ok(r.warnings.some(w => /FINPR Agency is on 2 rows — saved once \(address from its first row\); the wallets of all 2 rows are linked to it/u.test(w)), r.warnings.join("|"));
+  const clients = (await inv.setup()).parties.client;
+  const finpr = clients.filter(p => p.name === "FINPR Agency");
+  assert.equal(finpr.length, 1);
+  assert.equal(finpr[0].address, "London");
+  const web = clients.find(p => p.name === "WebGrow Partners")!;
+
+  // Payments with FROM = STRING FINTECH: W1 now goes to FINPR (old link overwritten), W2 matches whatever its letter case.
+  const pay = await inv.parseSales("p.xlsx", (await writeXlsx("P", [
+    ["Time", "Coin", "Amount", "Total", "Address", "Status"],
+    ["26-12-01 10:00:00", "USDT", "100", "99", W1, "Completed"],
+    ["26-12-02 10:00:00", "USDT", "200", "199", W2, "Completed"],
+    ["26-12-03 10:00:00", "USDT", "300", "299", W3, "Completed"],
+    ["26-12-04 10:00:00", "USDT", "400", "399", "TUnknownWallet000000000000000000000", "Completed"],
+  ], [20, 8, 8, 8, 50, 10], [2, 3])).toString("base64"), { ...fill, firstNumber: "", combine: false, clientId: defaultClient.id });
+  assert.deepEqual(pay.rows.map(x => x.clientId), [finpr[0].id, finpr[0].id, web.id, null]);
+  assert.match(pay.rows[0].number, /^FNPR-\d{3}$/u);
+  assert.match(pay.rows[2].number, /^WBGP-\d{3}$/u);
+
+  // Generated invoices: Our Company STRING FINTECH, Bill To the linked clients.
+  const gen = await inv.generateFrom({ senderId: sf.id, clientId: defaultClient.id, rows: pickRows(pay.rows) });
+  assert.deepEqual(gen.invoices.map(i => i.billTo), ["FINPR Agency", "FINPR Agency", "WebGrow Partners", defaultClient.name]);
+
+  // A Bill To file without any wallet column says so; a lone "Address" column holding wallets is read as wallets.
+  const none = await inv.importParties("client", "c.csv", b64("Company Name,Shortcut\nNo Wallet Co,NWC\n"));
+  assert.ok(none.warnings.some(w => /No Wallet Address column found — no wallets linked/u.test(w)), none.warnings.join("|"));
+  const lone = await inv.importParties("client", "c.csv", b64(`company,address,shortcut\nLone Co,${W3.replace("U7", "U8")},LONE\n`));
+  assert.equal(lone.walletLinks, 1, lone.warnings.join("|"));
+  assert.ok(lone.warnings.some(w => /"address" column holds wallets — read as Wallet Address/u.test(w)));
+  // …while a lone "Address" column of street addresses stays the company address.
+  const street = await inv.importParties("client", "c.csv", b64("company,address\nStreet Co,12 Main Street London\n"));
+  assert.equal((await inv.setup()).parties.client.find(p => p.name === "Street Co")!.address, "12 Main Street London");
+  assert.equal(street.walletLinks, 0);
+});

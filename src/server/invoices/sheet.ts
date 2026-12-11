@@ -6,7 +6,7 @@
 // Also writes the sample .xlsx files.
 import Decimal from "decimal.js";
 import JSZip from "jszip";
-import { cleanPrefix, incrementNumber, isIsoDate, readDocLayout } from "../../shared/invoices";
+import { cleanPrefix, cleanWallet, incrementNumber, isIsoDate, looksLikeWallet, readDocLayout } from "../../shared/invoices";
 import type { DocLayout } from "../../shared/invoices";
 
 /** One payment row of an invoice sheet. */
@@ -46,7 +46,17 @@ export const PARTY_HEADERS = {
  * Company list columns, found by header name wherever they are; each column is used once. Other columns
  * (e.g. Service) are ignored.
  */
-function partyColumns(row: string[] | undefined): Partial<Record<keyof typeof PARTY_HEADERS, number>> {
+/** A header that names a wallet column in other words: "USDT Wallet", "Wallet Address (TRC20)", "Deposit Address", "TRC20 Address". */
+const WALLET_LIKE = /wallet|\b(usdt|usdc|trc ?20|erc ?20|bep ?20|crypto|deposit|receiving|receiver|recipient|payment|payer|sender|from|to|tron|eth|bsc|sol)\b.*\baddress\b|\baddress\b.*\b(usdt|usdc|trc ?20|erc ?20|bep ?20|crypto)\b/u;
+
+/** True when most filled cells of a column look like wallets. */
+function walletColumn(rows: string[][], j: number): boolean {
+  const cells = rows.slice(1).flatMap(r => String(r[j] ?? "").split(/[,;\r\n]+/u)).map(c => c.trim()).filter(Boolean);
+  return cells.length > 0 && cells.filter(looksLikeWallet).length * 2 >= cells.length;
+}
+
+function partyColumns(row: string[] | undefined, rows: string[][] = []): Partial<Record<keyof typeof PARTY_HEADERS, number>> & { notes: string[] } {
+  const notes: string[] = [];
   const head = (row ?? []).map(norm);
   const used = new Set<number>();
   const pick = (names: readonly string[]) => {
@@ -57,12 +67,26 @@ function partyColumns(row: string[] | undefined): Partial<Record<keyof typeof PA
     return undefined;
   };
   const name = pick(PARTY_HEADERS.name);
-  const wallet = pick(PARTY_HEADERS.wallet);
+  let wallet = pick(PARTY_HEADERS.wallet);
+  if (wallet === undefined) {
+    // Wallet column named in other words.
+    const i = head.findIndex((h, j) => !used.has(j) && h !== "address" && WALLET_LIKE.test(h) && !PARTY_HEADERS.address.includes(h as never));
+    if (i >= 0) { used.add(i); wallet = i; }
+  }
   const companyAddress = pick(PARTY_HEADERS.address);
-  const plain = pick(["address"]);
-  const out: Partial<Record<keyof typeof PARTY_HEADERS, number>> = {
+  let plain = pick(["address"]);
+  let address = companyAddress ?? plain;
+  // Only one "Address" column: it is the wallet when its cells are wallets (0x…, T…), not street addresses.
+  if (wallet === undefined && companyAddress === undefined && plain !== undefined && walletColumn(rows, plain)) {
+    notes.push(`The "${(row ?? [])[plain].trim()}" column holds wallets — read as Wallet Address`);
+    wallet = plain;
+    address = undefined;
+    plain = undefined;
+  }
+  const out: Partial<Record<keyof typeof PARTY_HEADERS, number>> & { notes: string[] } = {
+    notes,
     name,
-    address: companyAddress ?? plain,
+    address,
     wallet: wallet ?? (companyAddress !== undefined ? plain : undefined),
     prefix: pick(PARTY_HEADERS.prefix),
     model: pick(PARTY_HEADERS.model),
@@ -102,6 +126,11 @@ function exactColumns<W extends Record<string, readonly string[]>>(row: string[]
 function readInvoiceRows(rows: string[][]): { rows: SheetRow[]; warnings: string[] } {
   if (!rows.length) throw new SheetError("The file is empty");
   const col = exactColumns(rows[0], INVOICE_HEADERS, ["date", "amount"]);
+  if (col.wallet === undefined) {
+    const head = rows[0].map(norm);
+    const i = head.findIndex((h, j) => j !== col.date && j !== col.amount && j !== col.description && WALLET_LIKE.test(h));
+    if (i >= 0) col.wallet = i;
+  }
   const get = (r: string[], k: keyof typeof INVOICE_HEADERS) => (col[k] === undefined ? "" : (r[col[k]!] ?? "").trim());
   const out: SheetRow[] = [];
   const warnings: string[] = [];
@@ -120,7 +149,7 @@ function readInvoiceRows(rows: string[][]): { rows: SheetRow[]; warnings: string
     if (!date) { warnings.push(`Row ${line}: date "${get(r, "date")}" not recognised — skipped (use DD-MM-YYYY, YYYY-MM-DD or YY-MM-DD HH:mm:ss)`); continue; }
     if (!amount) { warnings.push(`Row ${line}: amount "${get(r, "amount")}" is not a positive number — skipped`); continue; }
     out.push({
-      date, amount, wallet: get(r, "wallet").slice(0, 200),
+      date, amount, wallet: cleanWallet(get(r, "wallet")).slice(0, 200),
       ...(col.description === undefined ? {} : { description: get(r, "description").replace(/\s+/gu, " ").slice(0, 500) }),
     });
   }
@@ -415,12 +444,12 @@ export interface PartySheetRow {
 }
 
 /** Company / client list → profiles. Only the "Company Name", "Address" and "Shortcut" / "Prefix" columns are read. */
-export function rowsToParties(rows: string[][]): { rows: PartySheetRow[]; warnings: string[] } {
+export function rowsToParties(rows: string[][]): { rows: PartySheetRow[]; warnings: string[]; walletColumn: boolean } {
   if (!rows.length) throw new SheetError("The file is empty");
-  const col = partyColumns(rows[0]);
+  const col = partyColumns(rows[0], rows);
   const get = (r: string[], k: keyof typeof PARTY_HEADERS) => (col[k] === undefined ? "" : (r[col[k]!] ?? "").trim());
   const out: PartySheetRow[] = [];
-  const warnings: string[] = [];
+  const warnings: string[] = [...col.notes];
   for (let i = 1; i < rows.length; i++) {
     const name = get(rows[i], "name");
     if (!name) { warnings.push(`Row ${i + 1}: no Company Name — skipped`); continue; }
@@ -432,7 +461,7 @@ export function rowsToParties(rows: string[][]): { rows: PartySheetRow[]; warnin
     if (modelText && !layout) warnings.push(`Row ${i + 1}: Document Model "${modelText}" is not Classic or Model 1–50 — not changed`);
     if (layout && guessed) warnings.push(`Row ${i + 1}: Document Model "${modelText}" read as ${layout === "classic" ? "Classic" : `Model ${layout.slice(1)}`}`);
     const wallets: string[] = [];
-    for (const w of get(rows[i], "wallet").split(/[,;\r\n]+/u).map(x => x.trim()).filter(Boolean)) {
+    for (const w of get(rows[i], "wallet").split(/[,;\r\n]+/u).map(cleanWallet).filter(Boolean)) {
       if (w.length > 200) warnings.push(`Row ${i + 1}: wallet "${w.slice(0, 24)}…" is longer than 200 characters — skipped`);
       else if (!wallets.includes(w)) wallets.push(w);
     }
@@ -440,7 +469,7 @@ export function rowsToParties(rows: string[][]): { rows: PartySheetRow[]; warnin
   }
   if (!out.length) throw new SheetError("No company names found under the \"Company Name\" header");
   if (out.length > 1000) throw new SheetError("Too many rows (1,000 at most per import)");
-  return { rows: out, warnings };
+  return { rows: out, warnings, walletColumn: col.wallet !== undefined };
 }
 
 const esc = (s: string) => s.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");

@@ -356,6 +356,23 @@ export function nextCounters(numbers: string[]): Record<string, number> {
   return out;
 }
 
+/** A wallet as written in a sheet → as saved: spaces, invisible characters and quotes removed. */
+export function cleanWallet(raw: string): string {
+  return String(raw ?? "").replace(/[\s\u00a0\u200b-\u200d\u2060\ufeff"'`]/gu, "");
+}
+
+/** Key for matching wallets across files: cleaned, letter case ignored. */
+export function walletKey(raw: string): string {
+  return cleanWallet(raw).toLowerCase();
+}
+
+/** True when a cell looks like a crypto wallet (EVM 0x…, Tron T…, Bitcoin, Solana-style base58), not a street address. */
+export function looksLikeWallet(raw: string): boolean {
+  const w = cleanWallet(raw);
+  return /^0x[0-9a-f]{40}$/iu.test(w) || /^T[1-9A-HJ-NP-Za-km-z]{33}$/u.test(w) || /^bc1[0-9a-z]{20,80}$/u.test(w)
+    || /^[1-9A-HJ-NP-Za-km-z]{25,44}$/u.test(w);
+}
+
 /** FNV-1a: a small, stable hash (same result in the browser and on the server). */
 function hash(text: string): number {
   let h = 0x811c9dc5;
