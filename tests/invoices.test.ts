@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import JSZip from "jszip";
 import {
-  addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, MODEL_PALETTES, modelPalette, nextCounters, numberRows, parseDocLayout, prefixNumber, readDocLayout,
+  addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, MODEL_PALETTES, modelPalette, nextCounters, numberRows, parseDocLayout, prefixNumber, readDocLayout, spreadNumber,
 } from "../src/shared/invoices";
 import { dayRecordDocx, fromInvoiceDocx } from "../src/server/invoices/docx";
 import { Document, Footer, Header, ImageRun, Packer, Paragraph, TextRun } from "docx";
@@ -351,11 +351,12 @@ test("SALES: wallets remember their client and per-client invoice sequences", as
   assert.equal(seven.address, "29079 Whitegate Highland, CA 92346");
   const sheet = "Date,Amount,Wallet Address\n01-12-2026,100,WA\n01-12-2026,50,WA\n02-12-2026,70,WA\n";
   const first = await inv.parseSales("s.csv", b64(sheet), { ...fill, combine: true, clientId: beta.id });
-  assert.deepEqual(first.rows.map(r => [r.number, r.amount, r.clientId]), [["BETA-001", "150", null], ["BETA-002", "70", null]]);
+  const b1 = spreadNumber("BETA", null), b2 = spreadNumber("BETA", b1), b3 = spreadNumber("BETA", b2);
+  assert.deepEqual(first.rows.map(r => [r.number, r.amount, r.clientId]), [[`BETA-${b1}`, "150", null], [`BETA-${b2}`, "70", null]]);
   await inv.generateFrom({ senderId: setup.parties.sender[0].id, clientId: beta.id, rows: pickRows(first.rows) });
-  // Later, with another Bill To selected: WA is still Beta Ads and continues at 003.
+  // Later, with another Bill To selected: WA is still Beta Ads and continues after its last number.
   const later = await inv.parseSales("s.csv", b64("Date,Amount,Wallet Address\n05-01-2027,10,WA\n05-01-2027,20,WB\n"), { ...fill, combine: true, clientId: seven.id });
-  assert.deepEqual(later.rows.map(r => [r.number, r.amount, r.clientId]), [["BETA-003", "10", beta.id], ["7SP-001", "20", null]]);
+  assert.deepEqual(later.rows.map(r => [r.number, r.amount, r.clientId]), [[`BETA-${b3}`, "10", beta.id], [`7SP-${spreadNumber("7SP", null)}`, "20", null]]);
   assert.equal(later.remembered, 1);
 });
 
@@ -1003,7 +1004,8 @@ test("Bill To list: Wallet Address column links each wallet to its client; payme
   assert.deepEqual(s.rows.map(x => [x.amount, x.clientId, x.linkedTo]), [
     ["10", one.id, one.id], ["20", one.id, one.id], ["30", two.id, two.id], ["40", null, null], ["50", null, null],
   ]);
-  assert.deepEqual(s.rows.slice(0, 3).map(x => x.number), ["CONE-001", "CONE-002", "CTWO-001"]);
+  const c1 = spreadNumber("CONE", null);
+  assert.deepEqual(s.rows.slice(0, 3).map(x => x.number), [`CONE-${c1}`, `CONE-${spreadNumber("CONE", c1)}`, `CTWO-${spreadNumber("CTWO", null)}`]);
 
   // Generate: invoices go to the linked clients (rows without one use the Bill To chosen on the page).
   const gen = await inv.generateFrom({ senderId: main.id, clientId: defaultClient.id, rows: s.rows });
@@ -1018,4 +1020,54 @@ test("Bill To list: Wallet Address column links each wallet to its client; payme
   const sample = rowsToParties(await readTable("c.xlsx", await sampleClientsXlsx()));
   assert.deepEqual(sample.warnings, []);
   assert.deepEqual(sample.rows.map(x => x.wallets.length), [1, 2]);
+});
+
+test("sales invoice numbers: shortcut prefix + non-sequential numbers that never repeat", async () => {
+  // The rule itself: start 100–499, then jumps of 8–60, always forward.
+  for (const p of ["WBGP", "FNPR", "SFHK", "7SP"]) {
+    let last: number | null = null;
+    for (let i = 0; i < 300; i++) {
+      const n = spreadNumber(p, last);
+      if (last === null) assert.ok(n >= 100 && n <= 499, `${p} start ${n}`);
+      else assert.ok(n - last >= 8 && n - last <= 60, `${p} jump ${last}→${n}`);
+      last = n;
+    }
+  }
+  // Not one fixed gap: the jumps vary.
+  const gaps = new Set<number>();
+  let last = spreadNumber("WBGP", null);
+  for (let i = 0; i < 20; i++) { const n = spreadNumber("WBGP", last); gaps.add(n - last); last = n; }
+  assert.ok(gaps.size >= 8, [...gaps].join(","));
+  // Purchase (TO) numbering still goes up by one.
+  assert.deepEqual(numberRows([1, 1], () => "VEND", { VEND: 5 }, ""), ["VEND-005", "VEND-006"]);
+
+  // Through the service: each upload continues after the highest number ever used — also after deleting history.
+  const inv = new InvoiceService(oneClientStore());
+  const setup = await inv.setup();
+  await inv.importParties("client", "c.csv", b64("Company Name,Address,Shortcut\nWeb Group,1 Lane,WBGP\n"));
+  const wbgp = (await inv.setup()).parties.client.find(p => p.prefix === "WBGP")!;
+  const sender = setup.parties.sender[0].id;
+  const all: number[] = [];
+  for (let round = 0; round < 3; round++) {
+    const s = await inv.parseSales("s.csv", b64("Date,Amount\n01-12-2026,10\n02-12-2026,20\n03-12-2026,30\n"), { ...fill, combine: false, clientId: wbgp.id });
+    const nums = s.rows.map(r => Number(/^WBGP-(\d+)$/u.exec(r.number)![1]));
+    assert.ok(nums.every((n, i) => i === 0 || n > nums[i - 1] + 7), nums.join(","));
+    if (all.length) assert.ok(nums[0] > all[all.length - 1], `${nums[0]} after ${all[all.length - 1]}`);
+    all.push(...nums);
+    const gen = await inv.generateFrom({ senderId: sender, clientId: wbgp.id, rows: pickRows(s.rows) });
+    if (round === 1) for (const i of gen.invoices) await inv.deleteInvoice(i.id);
+  }
+  assert.equal(new Set(all).size, all.length);
+
+  // A number typed by hand that was already used is refused, naming the next free one.
+  const again = await inv.parseSales("s.csv", b64("Date,Amount\n04-12-2026,5\n"), { ...fill, combine: false, clientId: wbgp.id });
+  const used = `WBGP-${all[0]}`;
+  await assert.rejects(inv.generateFrom({ senderId: sender, clientId: wbgp.id, rows: pickRows(again.rows).map(r => ({ ...r, number: used })) }),
+    new RegExp(`${used} was already issued — the next free number for Web Group is ${again.rows[0].number}`, "u"));
+  // A deleted (round 2) number is refused too.
+  await assert.rejects(inv.generateFrom({ senderId: sender, clientId: wbgp.id, rows: pickRows(again.rows).map(r => ({ ...r, number: `WBGP-${all[4]}` })) }), /already issued/u);
+  // An unused number typed by hand is accepted.
+  const free = `WBGP-${all[all.length - 1] + 1000}`;
+  const ok = await inv.generateFrom({ senderId: sender, clientId: wbgp.id, rows: pickRows(again.rows).map(r => ({ ...r, number: free })) });
+  assert.equal(ok.invoices[0].number, free);
 });

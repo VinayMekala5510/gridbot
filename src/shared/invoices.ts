@@ -356,18 +356,38 @@ export function nextCounters(numbers: string[]): Record<string, number> {
   return out;
 }
 
+/** FNV-1a: a small, stable hash (same result in the browser and on the server). */
+function hash(text: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h;
+}
+
+/**
+ * Non-sequential shortcut numbers: the first number of a shortcut is 100–499, then each one jumps
+ * 8–60 ahead of the last number ever used (WBGP-107 → WBGP-142 → WBGP-195). Always above every earlier
+ * number, so a number never repeats and the numbers still follow the invoice order. The jump depends only
+ * on the shortcut and the last number, so the page and the server propose the same numbers.
+ */
+export function spreadNumber(prefix: string, last: number | null): number {
+  if (last === null || last < 1) return 100 + (hash(`${prefix}:start`) % 400);
+  return last + 8 + (hash(`${prefix}:${last}`) % 53);
+}
+
 /**
  * Numbers for a list of documents in order. A party with a shortcut continues its own sequence from
- * `counters`; parties without one share the page's default numbering starting at `fallbackFirst`.
+ * `counters` (next free number per shortcut); parties without one share the page's default numbering
+ * starting at `fallbackFirst`. With `spread`, shortcut numbers jump ahead by a random-looking gap
+ * instead of going up by one (see spreadNumber).
  */
 export function numberRows(partyIds: (number | null)[], prefixOf: (id: number | null) => string,
-  counters: Record<string, number>, fallbackFirst: string): string[] {
+  counters: Record<string, number>, fallbackFirst: string, spread = false): string[] {
   const next = { ...counters };
   let k = 0;
   return partyIds.map(id => {
     const prefix = prefixOf(id);
     if (prefix) {
-      const n = next[prefix] ?? 1;
+      const n = spread ? spreadNumber(prefix, next[prefix] ? next[prefix] - 1 : null) : next[prefix] ?? 1;
       next[prefix] = n + 1;
       return prefixNumber(prefix, n);
     }

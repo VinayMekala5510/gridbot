@@ -590,14 +590,14 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   /** Numbering for clients without a shortcut. */
   const [firstNumber, setFirstNumber] = useState("INV-0001");
   const [rows, setRows] = useState<FromRow[]>(() => [{
-    number: numberRows([null], prefixLookup(clients, preferredId(clients)), setup.counters.from, "INV-0001")[0],
+    number: numberRows([null], prefixLookup(clients, preferredId(clients)), setup.counters.from, "INV-0001", true)[0],
     date: today(), description: "Advertising Services", amount: "", walletId: setup.wallets[0]?.id ?? null,
   }]);
   const [busy, setBusy] = useState(false);
 
   /** Numbers follow each row's client: its own shortcut sequence (continuing from history) or the default numbering. */
   const renumber = useCallback((rs: FromRow[], billTo: number | null = clientId, first: string = firstNumber) => {
-    const nums = numberRows(rs.map(r => r.clientId ?? null), prefixLookup(clients, billTo), setup.counters.from, first);
+    const nums = numberRows(rs.map(r => r.clientId ?? null), prefixLookup(clients, billTo), setup.counters.from, first, true);
     return rs.map((r, i) => (r.number === nums[i] ? r : { ...r, number: nums[i] }));
   }, [clients, clientId, firstNumber, setup.counters.from]);
 

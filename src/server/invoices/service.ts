@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import Decimal from "decimal.js";
 import JSZip from "jszip";
-import { cleanPrefix, isDocLayout, isIsoDate, lineDescriptions, nextCounters, numberRows, prefixNumber } from "../../shared/invoices";
+import { cleanPrefix, isDocLayout, isIsoDate, lineDescriptions, nextCounters, numberRows, prefixNumber, spreadNumber } from "../../shared/invoices";
 import type { DayPayment, DocLayout, DayRecord, FromRow, LineSource, WalletDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, UploadedDescriptions, UploadedList, WalletLink } from "../../shared/invoices";
 import type { Store } from "../store/types";
 import { dayRecordDocx, fromInvoiceDocx, readLogo } from "./docx";
@@ -293,7 +293,8 @@ export class InvoiceService {
       const m = /^([A-Za-z0-9]+)-(\d+)$/u.exec(r.number.trim());
       const usedBefore = !!m && m[1].toUpperCase() === r.party.prefix && Number(m[2]) < (kept[r.party.prefix] ?? 1);
       if (issued.has(r.number.toUpperCase()) || usedBefore) {
-        throw new InvoiceError(`${r.number} was already issued — the next free number for ${r.party.name} is ${prefixNumber(r.party.prefix, next[r.party.prefix] ?? 1)}`);
+        const free = mode === "from" ? spreadNumber(r.party.prefix, next[r.party.prefix] ? next[r.party.prefix] - 1 : null) : next[r.party.prefix] ?? 1;
+        throw new InvoiceError(`${r.number} was already issued — the next free number for ${r.party.name} is ${prefixNumber(r.party.prefix, free)}`);
       }
     }
   }
@@ -396,7 +397,7 @@ export class InvoiceService {
     const lineFill = await this.lineFiller("client");
     const { rows, warnings } = await this.sheet(async () => rowsToSales(await readTable(fileName, data), fill, fill.combine ?? false, keyOf));
     const ids = rows.map(r => (r.key ? Number(r.key) : null));
-    const numbers = numberRows(ids, partyPrefix(clients, fill.clientId ?? null), await this.counters("from"), fill.firstNumber.trim() || "INV-0001");
+    const numbers = numberRows(ids, partyPrefix(clients, fill.clientId ?? null), await this.counters("from"), fill.firstNumber.trim() || "INV-0001", true);
     const wallets = await this.store.listInvoiceWallets();
     let addedWallets = 0;
     const out: FromRow[] = [];
