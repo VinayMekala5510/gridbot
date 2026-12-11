@@ -130,7 +130,7 @@ export function Invoices({ notify }: { notify: Notify }) {
 
   return (
     <div className="page">
-      <h1 className="page-title">Invoices</h1>
+      <h1 className="page-title invoice-title">INVOICE BUILDER</h1>
       {/* One builder: the VENDOR tab is gone, past vouchers stay in the history below. */}
       <div className="invoice-brand">
         {/* Transparent logo; the dark-theme copy has its tagline in light text. */}

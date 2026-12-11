@@ -20,7 +20,7 @@ const VIEWS: { id: View; label: string; icon: string }[] = [
   { id: "accounts", label: "Account Settings", icon: "⚿" },
   { id: "new-bot", label: "Bot Parameters", icon: "＋" },
   { id: "alerts", label: "Price Alerts", icon: "⚑" },
-  { id: "invoices", label: "Invoices", icon: "▤" },
+  { id: "invoices", label: "INVOICE BUILDER", icon: "▤" },
 ];
 const ACTIVE_KEY = "gridbot.activeAccount";
 
