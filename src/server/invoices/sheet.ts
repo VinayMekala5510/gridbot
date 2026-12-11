@@ -6,7 +6,7 @@
 // Also writes the sample .xlsx files.
 import Decimal from "decimal.js";
 import JSZip from "jszip";
-import { cleanPrefix, incrementNumber, isIsoDate, parseDocLayout } from "../../shared/invoices";
+import { cleanPrefix, incrementNumber, isIsoDate, readDocLayout } from "../../shared/invoices";
 import type { DocLayout } from "../../shared/invoices";
 
 /** One payment row of an invoice sheet. */
@@ -28,14 +28,50 @@ export const INVOICE_HEADERS = {
   // Optional: the line's description.
   description: ["description"],
 } as const;
-/** Exact header names read from company / client lists. */
+/** Header names read from company / client lists (any order, any case); the first one a sheet has wins. */
 export const PARTY_HEADERS = {
-  name: ["company name"], address: ["address"], prefix: ["shortcut", "prefix"],
+  name: ["company name", "company", "name", "vendor name", "client name"],
+  // Company address. A plain "Address" is the company's address, unless "Company Address" / "Location" is also there.
+  address: ["company address", "location"],
+  prefix: ["shortcut", "prefix", "code"],
   // Optional, Our Company lists only: Classic or Model 01–50.
-  model: ["document model", "document models"],
+  model: ["document model", "document models", "model", "layout"],
   // Optional, Our Company lists only: payment wallet(s) this company issues for (several: comma, semicolon or new line).
+  // A plain "Address" is the wallet when the company address has its own column.
   wallet: ["wallet address", "wallet addresses", "wallet", "wallets", "payment wallet", "address of wallet"],
 } as const;
+
+/**
+ * Company list columns, found by header name wherever they are; each column is used once. Other columns
+ * (e.g. Service) are ignored.
+ */
+function partyColumns(row: string[] | undefined): Partial<Record<keyof typeof PARTY_HEADERS, number>> {
+  const head = (row ?? []).map(norm);
+  const used = new Set<number>();
+  const pick = (names: readonly string[]) => {
+    for (const name of names) {
+      const i = head.findIndex((h, j) => h === name && !used.has(j));
+      if (i >= 0) { used.add(i); return i; }
+    }
+    return undefined;
+  };
+  const name = pick(PARTY_HEADERS.name);
+  const wallet = pick(PARTY_HEADERS.wallet);
+  const companyAddress = pick(PARTY_HEADERS.address);
+  const plain = pick(["address"]);
+  const out: Partial<Record<keyof typeof PARTY_HEADERS, number>> = {
+    name,
+    address: companyAddress ?? plain,
+    wallet: wallet ?? (companyAddress !== undefined ? plain : undefined),
+    prefix: pick(PARTY_HEADERS.prefix),
+    model: pick(PARTY_HEADERS.model),
+  };
+  if (name === undefined) {
+    const seen = (row ?? []).map(c => c.trim()).filter(Boolean).slice(0, 12).join(", ");
+    throw new SheetError(`The first row must be a header with the company name column ("Company Name", "Company", "Name", "Vendor Name" or "Client Name").${seen ? ` Found: ${seen}.` : ""}`);
+  }
+  return out;
+}
 
 /**
  * Finds each wanted column by exact header in the first row. Throws when a required one is missing,
@@ -347,7 +383,7 @@ export interface PartySheetRow {
 /** Company / client list → profiles. Only the "Company Name", "Address" and "Shortcut" / "Prefix" columns are read. */
 export function rowsToParties(rows: string[][]): { rows: PartySheetRow[]; warnings: string[] } {
   if (!rows.length) throw new SheetError("The file is empty");
-  const col = exactColumns(rows[0], PARTY_HEADERS, ["name"]);
+  const col = partyColumns(rows[0]);
   const get = (r: string[], k: keyof typeof PARTY_HEADERS) => (col[k] === undefined ? "" : (r[col[k]!] ?? "").trim());
   const out: PartySheetRow[] = [];
   const warnings: string[] = [];
@@ -358,8 +394,9 @@ export function rowsToParties(rows: string[][]): { rows: PartySheetRow[]; warnin
     const prefix = cleanPrefix(raw);
     if (raw && prefix !== raw.trim().toUpperCase()) warnings.push(`Row ${i + 1}: shortcut "${raw}" saved as "${prefix}" (letters and digits only, 12 at most)`);
     const modelText = get(rows[i], "model");
-    const layout = modelText ? parseDocLayout(modelText) : null;
+    const { layout, guessed } = modelText ? readDocLayout(modelText) : { layout: null, guessed: false };
     if (modelText && !layout) warnings.push(`Row ${i + 1}: Document Model "${modelText}" is not Classic or Model 1–50 — not changed`);
+    if (layout && guessed) warnings.push(`Row ${i + 1}: Document Model "${modelText}" read as ${layout === "classic" ? "Classic" : `Model ${layout.slice(1)}`}`);
     const wallets: string[] = [];
     for (const w of get(rows[i], "wallet").split(/[,;\r\n]+/u).map(x => x.trim()).filter(Boolean)) {
       if (w.length > 200) warnings.push(`Row ${i + 1}: wallet "${w.slice(0, 24)}…" is longer than 200 characters — skipped`);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import JSZip from "jszip";
 import {
-  addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, MODEL_PALETTES, modelPalette, nextCounters, numberRows, parseDocLayout, prefixNumber,
+  addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, MODEL_PALETTES, modelPalette, nextCounters, numberRows, parseDocLayout, prefixNumber, readDocLayout,
 } from "../src/shared/invoices";
 import { dayRecordDocx, fromInvoiceDocx } from "../src/server/invoices/docx";
 import { Document, Footer, Header, ImageRun, Packer, Paragraph, TextRun } from "docx";
@@ -210,8 +210,9 @@ test("company lists: only Company Name and Address are read", () => {
   const { rows, warnings } = rowsToParties(readCsv(csv));
   assert.deepEqual(rows, [{ name: "Acme Ltd.", address: "1 Main St", prefix: "", wallets: [] }]);
   assert.equal(warnings.length, 1);
-  // "Name" or "Company" alone is not the Company Name header.
-  assert.throws(() => rowsToParties(readCsv("Name,Address\nAcme,1 Main St")), /"Company Name"/u);
+  // "Name" is read when there is no "Company Name"; a sheet without any name column is refused.
+  assert.deepEqual(rowsToParties(readCsv("Name,Address\nAcme,1 Main St")).rows.map(r => [r.name, r.address]), [["Acme", "1 Main St"]]);
+  assert.throws(() => rowsToParties(readCsv("Firm,Address\nAcme,1 Main St")), /"Company Name", "Company", "Name"/u);
   // Pasted from Excel (tab-separated), Address optional.
   assert.deepEqual(rowsToParties(readCsv("company name\nBeta Co\nGamma Co")).rows.map(r => r.name), ["Beta Co", "Gamma Co"]);
 });
@@ -901,4 +902,32 @@ test("Our Company list: Wallet Address column links each wallet to its company; 
   const sample = await JSZip.loadAsync(await inv.sample("companies"));
   const sheetXml = await sample.file("xl/worksheets/sheet1.xml")!.async("string");
   assert.ok(sheetXml.includes("Document Model") && sheetXml.includes("Wallet Address"));
+});
+
+test("company lists: columns found by header name in any order, with flexible names and model typos", () => {
+  // The user's own header row: wallet first, "company", "Company address", "shortcut", "service" (ignored), "model".
+  const mine = rowsToParties(readCsv([
+    "wallet address,company,Company address,shortcut,service,model",
+    "TWalletOne,Alpha Ltd,1 Road HK,ALPH,Advertising,mpdel1",
+    "0xWalletTwo,Beta Ltd,2 Road SG,BETA,SEO,Model 7",
+  ].join("\n")));
+  assert.deepEqual(mine.rows.map(r => [r.name, r.address, r.prefix, r.layout, r.wallets]),
+    [["Alpha Ltd", "1 Road HK", "ALPH", "m01", ["TWalletOne"]], ["Beta Ltd", "2 Road SG", "BETA", "m07", ["0xWalletTwo"]]]);
+  assert.deepEqual(mine.warnings, ['Row 2: Document Model "mpdel1" read as Model 01']);
+
+  // "Address" next to "Company Address" (or "Location") is the wallet; next to "Wallet Address" it is the company address.
+  const a = rowsToParties(readCsv("Address,Client Name,Location,Code,Layout\nWX,Gamma,3 Road,GAMA,classic\n")).rows[0];
+  assert.deepEqual([a.name, a.address, a.prefix, a.layout, a.wallets], ["Gamma", "3 Road", "GAMA", "classic", ["WX"]]);
+  const b = rowsToParties(readCsv("Vendor Name,Wallet,Address,Prefix\nDelta,WY,4 Road,DELT\n")).rows[0];
+  assert.deepEqual([b.name, b.address, b.prefix, b.wallets], ["Delta", "4 Road", "DELT", ["WY"]]);
+  // "Company Name" wins over "Name" when both are there.
+  assert.equal(rowsToParties(readCsv("Name,Company Name\nPerson,Real Co\n")).rows[0].name, "Real Co");
+
+  // Model typos.
+  const read = (t: string) => readDocLayout(t);
+  assert.deepEqual(read("Model 5"), { layout: "m05", guessed: false });
+  for (const [t, id] of [["mpdel1", "m01"], ["modle 12", "m12"], ["mdl 3", "m03"], ["m5", "m05"], ["Clasic", "classic"], ["layout 50", "m50"]] as const) {
+    assert.deepEqual(read(t), { layout: id, guessed: true }, t);
+  }
+  for (const t of ["banana 3", "model 51", "pdf", "xx"]) assert.equal(read(t).layout, null, t);
 });

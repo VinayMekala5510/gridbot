@@ -112,6 +112,33 @@ export function parseDocLayout(text: string): DocLayout | null {
   return n >= 1 && n <= MODEL_COUNT ? (`m${String(n).padStart(2, "0")}` as DocLayout) : null;
 }
 
+/** Letters changed, added or removed to turn a into b. */
+function editDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  }
+  return d[a.length][b.length];
+}
+
+/**
+ * Like parseDocLayout, but also reads small typos in a sheet cell: "mpdel1", "modle 7", "mdl 12", "m5", "clasic".
+ * `guessed` = the text was not written exactly (the upload says how it was read).
+ */
+export function readDocLayout(text: string): { layout: DocLayout | null; guessed: boolean } {
+  const exact = parseDocLayout(text);
+  if (exact) return { layout: exact, guessed: false };
+  const t = text.toLowerCase().replace(/[\s._-]+/gu, "");
+  if (t.length >= 5 && /^[a-z]+$/u.test(t) && editDistance(t, "classic") <= 2) return { layout: "classic", guessed: true };
+  const m = /^([a-z]{1,8})0*(\d{1,2})$/u.exec(t);
+  if (!m) return { layout: null, guessed: false };
+  const word = m[1];
+  const ok = ["m", "md", "mdl", "mod", "no", "layout"].includes(word) || (word.length >= 3 && editDistance(word, "model") <= 2);
+  const n = Number(m[2]);
+  return ok && n >= 1 && n <= MODEL_COUNT ? { layout: `m${String(n).padStart(2, "0")}` as DocLayout, guessed: true } : { layout: null, guessed: false };
+}
+
 export const isDocLayout = (v: unknown): v is DocLayout => typeof v === "string" && (v === "classic" || layoutSpec(v as DocLayout) !== null);
 
 export interface InvoiceWallet {

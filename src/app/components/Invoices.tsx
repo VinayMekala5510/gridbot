@@ -199,9 +199,11 @@ function BulkImport({ kind, reload, notify, onDone, onImported }: {
   return (
     <div className="party-edit">
       <p className="muted small">
-        Only these header columns are read — every other column is ignored: <b>Company Name</b>, <b>Address</b> and{" "}
-        <b>Shortcut</b> (or <b>Prefix</b>, e.g. IDMG → IDMG-001, IDMG-002…){kind === "sender" && <>, and optionally <b>Document Model</b> (or{" "}
-        <b>Document Models</b>: Classic, Model 5, model5, 05 or 5) and <b>Wallet Address</b> (several wallets in one cell: separate them with commas)</>}. A name that is already saved gets its address{kind === "sender" ? ", model" : ""} and
+        Columns are found by their header, in any order and any case; every other column (e.g. Service) is ignored:{" "}
+        <b>Company Name</b> (or Company, Name, Vendor Name, Client Name), <b>Address</b> (or Company Address, Location) and{" "}
+        <b>Shortcut</b> (or Prefix, Code — e.g. IDMG → IDMG-001, IDMG-002…){kind === "sender" && <>, and optionally <b>Document Model</b> (or{" "}
+        Document Models, Model, Layout: Classic, Model 5, model5, 05 or 5 — small typos like mpdel1 are read too) and <b>Wallet Address</b> (or Wallet, Wallets,
+        Payment Wallet; several wallets in one cell: separate them with commas). When a sheet has both Company Address and Address, Address is the wallet</>}. A name that is already saved gets its address{kind === "sender" ? ", model" : ""} and
         shortcut updated (blank cells keep the saved value); new names are added.
         {kind === "sender" && <> Each wallet is linked to its company: a payments file with that wallet then fills in that Our Company (and its Document Model) in the preview. A wallet listed under two companies is not linked.</>}
       </p>
