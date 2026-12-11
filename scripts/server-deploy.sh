@@ -8,9 +8,10 @@ cd "$(dirname "$0")/.."
 free_mb=$(df -Pm . | awk 'NR==2 {print $4}')
 if [ "$free_mb" -lt 700 ]; then
   npm cache clean --force > /dev/null 2>&1 || true
-  sudo apt-get clean > /dev/null 2>&1 || true
   # Automatic updates keep installing kernels; remove the unused ones (keeps running + newest).
   sudo DEBIAN_FRONTEND=noninteractive apt-get autoremove --purge -y -qq > /dev/null 2>&1 || true
+  # Last: apt-get rebuilds its ~110 MB package index (pkgcache.bin, srcpkgcache.bin) on every run; clean removes it.
+  sudo apt-get clean > /dev/null 2>&1 || true
   free_mb=$(df -Pm . | awk 'NR==2 {print $4}')
 fi
 if [ "$free_mb" -lt 500 ]; then
