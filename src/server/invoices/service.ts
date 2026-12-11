@@ -394,6 +394,8 @@ export class InvoiceService {
     const linked = await this.links("client", clients);
     const issuers = await this.links("co-sales", await this.store.listInvoiceParties("sender"));
     const keyOf = (w: string) => String(linked.get(walletKey(w))?.id ?? "");
+    const sameName = (a: InvoiceParty | undefined, b: InvoiceParty | undefined) => !!a && !!b && a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
+    let selfIssued = 0;
     const lineFill = await this.lineFiller("client");
     const { rows, warnings } = await this.sheet(async () => rowsToSales(await readTable(fileName, data), fill, fill.combine ?? false, keyOf));
     const ids = rows.map(r => (r.key ? Number(r.key) : null));
@@ -416,7 +418,13 @@ export class InvoiceService {
         walletAddress = w.address;
       }
       const i = out.length;
-      const senderId = issuer(issuers, [walletAddress ?? r.wallet, ...(r.lines ?? []).map(l => l.wallet)]);
+      let senderId = issuer(issuers, [walletAddress ?? r.wallet, ...(r.lines ?? []).map(l => l.wallet)]);
+      // A company never invoices itself: when the wallet's remembered Our Company is the Bill To client
+      // (the same list uploaded under both), the Our Company chosen on the page issues it.
+      if (senderId !== null && ids[i] !== null) {
+        const from = [...issuers.values()].find(p => p.id === senderId);
+        if (sameName(from, clients.find(c => c.id === ids[i]))) { senderId = null; selfIssued++; }
+      }
       out.push({
         number: numbers[i], date: r.date, description: r.description, amount: r.amount, walletId, clientId: ids[i], linkedTo: ids[i],
         senderId, senderLinked: senderId,
@@ -425,6 +433,7 @@ export class InvoiceService {
           : { amount: l.amount, wallet: l.wallet, ...lineFill(l.wallet, l.description) })) } : {}),
       });
     }
+    if (selfIssued) warnings.push(`${selfIssued} row${selfIssued === 1 ? "" : "s"}: the wallet is linked to the same company under Our Company and Bill To — Our Company is the one chosen on the page (a company does not invoice itself)`);
     if (addedWallets) warnings.unshift(`Saved ${addedWallets} new payment wallet${addedWallets === 1 ? "" : "s"} from the sheet.`);
     return { rows: out, remembered: out.filter(r => r.linkedTo).length, rememberedIssuer: out.filter(r => r.senderLinked).length, warnings };
   }

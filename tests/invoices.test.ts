@@ -1126,3 +1126,41 @@ test("Bill To wallets: user's flow — overwrite old links, same company on two 
   assert.equal((await inv.setup()).parties.client.find(p => p.name === "Street Co")!.address, "12 Main Street London");
   assert.equal(street.walletLinks, 0);
 });
+
+test("same list uploaded under Our Company and Bill To: Bill To fills in, a company never invoices itself", async () => {
+  const inv = new InvoiceService(oneClientStore());
+  const setup = await inv.setup();
+  const sf = setup.parties.sender.find(p => /STRING FINTECH/u.test(p.name))!;
+  const W1 = "AMPyYGq5rcEFKBLti1SxkKQXT31h9j4xCDkrjs3ZWiGg", W2 = "7bWqf1Xg4e94fgiD9iq175BnrFyY1EXpWJBwM8DCoUMu", W3 = "H75e2se8Ce92ctTfvLCuxvob71FH1pV8H6bfk5koDJXj";
+  // The user's header row: wallet address | company | Company address | shortcut | service | model.
+  const list = await writeXlsx("Companies", [
+    ["wallet address", "company", "Company address", "shortcut", "service", "model"],
+    [W1, "Webby Group", "Puchong, Selangor 47100, Malaysia", "WBGP", "Crypto advertising", "mpdel1"],
+    [W2, "Chainwire", "London, UK", "CHNW", "Press release", "mpdel2"],
+    [W3, "FINPR Agency", "27 Old Gloucester St, London", "FNPR", "PR", "mpdel3"],
+  ], [50, 20, 40, 10, 20, 10]);
+  const asSender = await inv.importParties("sender", "26-27 idlemine company addresses.xlsx", list.toString("base64"));
+  assert.equal(asSender.walletLinks, 3);
+  const asClient = await inv.importParties("client", "26-27 idlemine company addresses.xlsx", list.toString("base64"));
+  assert.equal(asClient.walletLinks, 3);
+  assert.ok(asClient.warnings.some(w => /Document Model is read only for Our Company lists/u.test(w)));
+  const clients = (await inv.setup()).parties.client;
+  const id = (n: string) => clients.find(c => c.name === n)!.id;
+  assert.equal(clients.find(c => c.name === "Webby Group")!.address, "Puchong, Selangor 47100, Malaysia");
+
+  const pay = await writeXlsx("P", [
+    ["Time", "Coin", "Network", "Amount", "Fee", "Avg Price ", "T Fee", "Total ", "Address", "TXID", "Status"],
+    ["26-04-23 10:00:00", "USDT", "SOL", "53000", "1", "1", "1", "52999", W1, "t1", "Completed"],
+    ["26-04-23 11:00:00", "USDT", "SOL", "52000", "1", "1", "1", "51999", W2, "t2", "Completed"],
+    ["26-04-24 11:00:00", "USDT", "SOL", "1000", "1", "1", "1", "999", W3, "t3", "Completed"],
+    ["Total ", "", "", "106000", "", "", "", "105997", "", "", ""],
+  ], [20, 8, 8, 10, 6, 10, 6, 10, 50, 6, 10], [3, 4, 5, 6, 7]);
+  const s = await inv.parseSales("testamount2.xlsx", pay.toString("base64"), { ...fill, firstNumber: "", combine: true, clientId: setup.parties.client[0].id });
+  assert.deepEqual(s.rows.map(r => r.clientId), [id("Webby Group"), id("Chainwire"), id("FINPR Agency")]);
+  assert.deepEqual(s.rows.map(r => r.senderId), [null, null, null]);
+  assert.ok(s.warnings.some(w => /3 rows: the wallet is linked to the same company under Our Company and Bill To/u.test(w)), s.warnings.join("|"));
+  assert.match(s.rows[0].number, /^WBGP-\d{3}$/u);
+
+  const gen = await inv.generateFrom({ senderId: sf.id, clientId: setup.parties.client[0].id, rows: pickRows(s.rows) });
+  assert.deepEqual(gen.invoices.map(i => [i.billTo]), [["Webby Group"], ["Chainwire"], ["FINPR Agency"]]);
+});
