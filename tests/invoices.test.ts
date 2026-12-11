@@ -10,7 +10,7 @@ import { dayParts } from "../src/server/invoices/classic";
 import { InvoiceError, InvoiceService } from "../src/server/invoices/service";
 import {
   dayTotal, dayWallets, groupByDate, parseAmount, parseDate, readCsv, readTable, readUpload, rowsToParties, rowsToPayments, rowsToSales,
-  sampleCompaniesXlsx, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx, writeXlsx,
+  sampleCompaniesXlsx, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx, shortDateOrder, writeXlsx,
 } from "../src/server/invoices/sheet";
 import { MemoryStore } from "../src/server/store/memory";
 
@@ -930,4 +930,48 @@ test("company lists: columns found by header name in any order, with flexible na
     assert.deepEqual(read(t), { layout: id, guessed: true }, t);
   }
   for (const t of ["banana 3", "model 51", "pdf", "xx"]) assert.equal(read(t).layout, null, t);
+});
+
+test("exchange export: Time column, YY-MM-DD HH:mm:ss dates, Amount before Total, summary row skipped", async () => {
+  // Like testamount2.xlsx: Time, Coin, Network, Amount, Fee, Avg Price, T Fee, Total, Address, TXID, Status + a Total row.
+  const sheet = [
+    ["Time", "Coin", "Network", "Amount", "Fee", "Avg Price", "T Fee", "Total", "Address", "TXID", "Status"],
+    ["26-04-30 18:29:48", "USDT", "TRX", "1500.5", "1", "1", "1", "1499.5", "TWalletA", "tx1", "Completed"],
+    ["26-04-30 21:02:11", "USDT", "TRX", "500", "1", "1", "1", "499", "TWalletA", "tx2", "Completed"],
+    ["2026-06-25 11:36:39", "USDT", "TRX", "250", "1", "1", "1", "249", "TWalletB", "tx3", "Completed"],
+    ["", "", "", "", "", "", "", "", "", "", ""],
+    ["Total ", "", "", "13518568.09", "", "", "", "13518000", "", "", ""],
+  ];
+  const xlsx = await writeXlsx("Withdrawals", sheet, sheet[0].map(() => 14), [3, 4, 5, 6, 7]);
+  const { rows, warnings } = rowsToPayments(await readTable("testamount2.xlsx", xlsx));
+  assert.deepEqual(rows.map(r => [r.date, r.amount, r.wallet]), [
+    ["2026-04-30", "1500.5", "TWalletA"], ["2026-04-30", "500", "TWalletA"], ["2026-06-25", "250", "TWalletB"],
+  ]);
+  assert.ok(warnings.some(w => /read as YY-MM-DD/u.test(w)), warnings.join("|"));
+  assert.ok(warnings.some(w => /Skipped 1 total \/ summary row/u.test(w)), warnings.join("|"));
+  assert.ok(!warnings.some(w => /not recognised/u.test(w)), warnings.join("|"));
+
+  // Through the SALES upload too.
+  const inv = new InvoiceService(oneClientStore());
+  const sales = await inv.parseSales("testamount2.xlsx", xlsx.toString("base64"), { ...fill, combine: true });
+  assert.deepEqual(sales.rows.map(r => [r.date, r.amount]), [["2026-04-30", "2000.5"], ["2026-06-25", "250"]]);
+
+  // "Total" is used only when there is no "Amount" column; "Timestamp" works like Date.
+  assert.deepEqual(rowsToPayments(readCsv("Timestamp,Total,Address\n2026-12-01 10:00:00,75,W\n")).rows.map(r => [r.date, r.amount]), [["2026-12-01", "75"]]);
+});
+
+test("two-digit-year dates: order decided from the whole column", () => {
+  const today = new Date("2026-12-11T00:00:00Z");
+  // With a time of day and both readings possible: year first (exchange exports).
+  assert.equal(shortDateOrder(["26-04-30 18:29:48"], today).order, "ymd");
+  // Without a time: day first, as before (01-12-26 = 1 Dec 2026).
+  assert.equal(shortDateOrder(["01-12-26"], today).order, "dmy");
+  assert.equal(parseDate("01-12-26"), "2026-12-01");
+  // Only one reading is a real, non-future date.
+  assert.equal(shortDateOrder(["15-11-26", "30-11-26"], today).order, "dmy"); // no time of day: day first
+  assert.equal(shortDateOrder(["26-11-30 10:00", "26-12-01 10:00"], today).order, "ymd");
+  assert.equal(shortDateOrder(["31-01-26 10:00"], today).order, "dmy"); // 2031 would be in the future
+  // 4-digit years are not affected.
+  assert.equal(parseDate("2026-06-25 11:36:39", "ymd"), "2026-06-25");
+  assert.equal(parseDate("25-06-2026 11:36", "ymd"), "2026-06-25");
 });

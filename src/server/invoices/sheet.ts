@@ -21,8 +21,9 @@ const norm = (h: string) => h.replace(/\s+/gu, " ").trim().toLowerCase();
 
 /** Exact header names read from invoice sheets. */
 export const INVOICE_HEADERS = {
-  date: ["date", "date(utc)", "date (utc)"],
-  amount: ["amount"],
+  date: ["date", "date(utc)", "date (utc)", "time", "time(utc)", "time (utc)", "timestamp", "date time", "datetime", "date/time", "date & time"],
+  // "Amount" first; "Total" only when there is no Amount column (exchange exports have Amount, Fee, …, Total).
+  amount: ["amount", "total"],
   // In order of preference when a sheet has more than one of them.
   wallet: ["wallet address", "payment wallet", "address"],
   // Optional: the line's description.
@@ -105,18 +106,25 @@ function readInvoiceRows(rows: string[][]): { rows: SheetRow[]; warnings: string
   const out: SheetRow[] = [];
   const warnings: string[] = [];
   if (col.wallet === undefined) warnings.push('No "Wallet Address" / "Payment Wallet" / "Address" column — the wallet selected on the page is used.');
+  const order = shortDateOrder(rows.slice(1).map(r => get(r, "date")));
+  if (order.note) warnings.push(order.note);
+  let summaries = 0;
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
     const line = i + 1;
-    const date = parseDate(get(r, "date"));
+    if (r.every(c => !String(c ?? "").trim())) continue;
+    const date = parseDate(get(r, "date"), order.order);
     const amount = parseAmount(get(r, "amount"));
-    if (!date) { warnings.push(`Row ${line}: date "${get(r, "date")}" not recognised — skipped (use DD-MM-YYYY or YYYY-MM-DD)`); continue; }
+    // A total / summary line (e.g. "Total, 13518568.09" at the bottom): no date and no wallet, or a "Total" label.
+    if (!date && (/^(grand\s*|sub\s*)?(total|sum|summary)\b/iu.test(get(r, "date")) || (!get(r, "date") && !get(r, "wallet")))) { summaries++; continue; }
+    if (!date) { warnings.push(`Row ${line}: date "${get(r, "date")}" not recognised — skipped (use DD-MM-YYYY, YYYY-MM-DD or YY-MM-DD HH:mm:ss)`); continue; }
     if (!amount) { warnings.push(`Row ${line}: amount "${get(r, "amount")}" is not a positive number — skipped`); continue; }
     out.push({
       date, amount, wallet: get(r, "wallet").slice(0, 200),
       ...(col.description === undefined ? {} : { description: get(r, "description").replace(/\s+/gu, " ").slice(0, 500) }),
     });
   }
+  if (summaries) warnings.push(`Skipped ${summaries} total / summary row${summaries === 1 ? "" : "s"} (no date).`);
   if (!out.length) throw new SheetError(`No usable rows found.${warnings.length ? ` ${warnings[warnings.length - 1]}` : ""}`);
   if (out.length > 20_000) throw new SheetError("Too many rows (20,000 at most per upload)");
   return { rows: out, warnings };
@@ -130,7 +138,32 @@ const pad = (n: number) => String(n).padStart(2, "0");
  * Date cell → YYYY-MM-DD. Accepts an Excel date serial, YYYY-MM-DD, and day-first DD-MM-YYYY /
  * DD/MM/YYYY / DD.MM.YYYY (two-digit years are 20xx). Returns null when it is not a real date.
  */
-export function parseDate(raw: string): string | null {
+/** Two-digit-year dates with the year first or last: "26-04-30" is 2026-04-30 (YY-MM-DD) or 26 Apr 2030 (DD-MM-YY). */
+const SHORT_DATE = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2})(?:[ T](.*))?$/u;
+
+/**
+ * How a column's two-digit-year dates are written, decided from the whole column: the order under which every
+ * date is real and none is more than a month in the future. When both fit, dates with a time of day
+ * ("26-04-30 18:29:48", as exchange exports write them) are YY-MM-DD; dates without one are DD-MM-YY.
+ */
+export function shortDateOrder(values: string[], today = new Date()): { order: "dmy" | "ymd"; note?: string } {
+  const short = values.map(v => SHORT_DATE.exec(v.trim())).filter((m): m is RegExpExecArray => !!m);
+  if (!short.length) return { order: "dmy" };
+  const limit = new Date(today.getTime() + 31 * 86_400_000).toISOString().slice(0, 10);
+  const fits = (order: "dmy" | "ymd") => short.every(m => {
+    const [d, mo, y] = order === "dmy" ? [m[1], m[2], m[3]] : [m[3], m[2], m[1]];
+    const iso = `20${pad(+y)}-${pad(+mo)}-${pad(+d)}`;
+    return isIsoDate(iso) && iso <= limit;
+  });
+  const dmy = fits("dmy"), ymd = fits("ymd");
+  const timed = short.some(m => m[4] && /\d{1,2}:\d{2}/u.test(m[4]));
+  const order = ymd && (!dmy || timed) ? "ymd" : "dmy";
+  return order === "ymd"
+    ? { order, note: `Dates like ${short[0][0].trim()} read as YY-MM-DD (year first).` }
+    : { order };
+}
+
+export function parseDate(raw: string, shortOrder: "dmy" | "ymd" = "dmy"): string | null {
   const s = raw.trim();
   if (!s) return null;
   if (/^\d+(\.\d+)?$/u.test(s)) {
@@ -142,6 +175,7 @@ export function parseDate(raw: string): string | null {
   let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T].*)?$/u.exec(s);
   let iso: string | null = null;
   if (m) iso = `${m[1]}-${pad(+m[2])}-${pad(+m[3])}`;
+  else if (shortOrder === "ymd" && (m = SHORT_DATE.exec(s))) iso = `20${pad(+m[1])}-${pad(+m[2])}-${pad(+m[3])}`;
   else if ((m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})(?:[ T].*)?$/u.exec(s))) {
     const year = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
     iso = `${year}-${pad(+m[2])}-${pad(+m[1])}`;
