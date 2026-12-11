@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import Decimal from "decimal.js";
 import JSZip from "jszip";
-import { cleanPrefix, isDocLayout, isIsoDate, lineDescriptions, nextCounters, numberRows, prefixNumber, spreadNumber, walletKey } from "../../shared/invoices";
+import { cleanPrefix, descriptionRotor, isDocLayout, isIsoDate, lineDescriptions, nextCounters, numberRows, prefixNumber, spreadNumber, walletKey } from "../../shared/invoices";
 import type { DayPayment, DocLayout, DayRecord, FromRow, LineSource, WalletDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, UploadedDescriptions, UploadedList, WalletLink } from "../../shared/invoices";
 import type { Store } from "../store/types";
 import { dayRecordDocx, fromInvoiceDocx, readLogo } from "./docx";
@@ -262,16 +262,19 @@ export class InvoiceService {
 
   /**
    * Description of an uploaded line 2+: the file's Description cell, else the wallet's remembered description,
-   * else the lines 2+ default, else "" (the user picks it).
+   * else the lines 2+ default, else the saved Descriptions list in turn, else "" (the user picks it).
    */
   private async lineFiller(kind: WalletDescription["kind"]) {
     const memory = new Map((await this.store.listWalletDescriptions(kind)).map(d => [d.wallet, d.text]));
     const fallback = await this.lineDefault();
+    const next = descriptionRotor((await this.store.listInvoiceDescriptions()).map(d => d.text));
     return (wallet: string, fileText: string | undefined): { description: string; from?: LineSource } => {
       if (fileText?.trim()) return { description: fileText.trim(), from: "file" };
       const kept = memory.get(wallet.trim());
       if (kept) return { description: kept, from: "wallet" };
-      return fallback ? { description: fallback, from: "default" } : { description: "" };
+      if (fallback) return { description: fallback, from: "default" };
+      const listed = next();
+      return listed ? { description: listed, from: "list" } : { description: "" };
     };
   }
 

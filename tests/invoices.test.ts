@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import JSZip from "jszip";
 import {
-  addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, MODEL_PALETTES, modelPalette, nextCounters, numberRows, parseDocLayout, prefixNumber, readDocLayout, spreadNumber,
+  addDays, addMonths, cleanPrefix, displayDate, DOC_LAYOUTS, incrementNumber, isIsoDate, layoutSpec, descriptionRotor, fillBlankLines, MODEL_PALETTES, modelPalette, nextCounters, numberRows, parseDocLayout, prefixNumber, readDocLayout, spreadNumber,
 } from "../src/shared/invoices";
 import { dayRecordDocx, fromInvoiceDocx } from "../src/server/invoices/docx";
 import { Document, Footer, Header, ImageRun, Packer, Paragraph, TextRun } from "docx";
@@ -446,24 +446,27 @@ test("descriptions list and line rule: line 1 Advertising Services, lines 2+ pic
   const setup = await inv.setup();
   const vendor = await inv.saveParty({ kind: "vendor", name: "Vendor A", address: "", contact: "" });
   const sheet = "Date,Amount,Wallet Address\n01-12-2026,100,WA\n01-12-2026,50,WA\n01-12-2026,25,WA\n02-12-2026,70,WA\n";
-  // VENDOR: one voucher with 3 lines; line 1 is Advertising Services, lines 2+ start empty.
+  // VENDOR: one voucher with 3 lines; line 1 is Advertising Services, lines 2+ take the saved list (only Hosting Services is left).
   const parsed = await inv.parseUpload("p.csv", b64(sheet), "PV-0001", "Advertising Services", vendor.id);
   assert.deepEqual(parsed.days.map(d => [d.description, d.payments.map(p => p.description ?? "(line 1)")]),
-    [["Advertising Services", ["(line 1)", "", ""]], ["Advertising Services", ["(line 1)"]]]);
+    [["Advertising Services", ["(line 1)", "Hosting Services", "Hosting Services"]], ["Advertising Services", ["(line 1)"]]]);
   const base = { companyId: setup.parties.sender[0].id, vendorId: vendor.id, title: "Payment Voucher", currency: "USDT" };
-  await assert.rejects(inv.generateTo({ ...base, days: parsed.days }), /PV-0001: choose a description for line 2/u);
+  // A line cleared by hand still blocks generating.
+  const cleared = parsed.days.map(d => ({ ...d, payments: d.payments.map((p, j) => (j ? { ...p, description: "" } : p)) }));
+  await assert.rejects(inv.generateTo({ ...base, days: cleared }), /PV-0001: choose a description for line 2/u);
   const days = parsed.days.map(d => ({ ...d, payments: d.payments.map((p, j) => (j ? { ...p, description: ["", "Hosting Services", "SEO Services"][j] } : p)) }));
   const out = await inv.generateTo({ ...base, days });
   assert.deepEqual(out.invoices.map(i => [i.number, i.total, i.description]), [["PV-0001", "175", "Advertising Services"], ["PV-0002", "70", "Advertising Services"]]);
   const xml = await docText((await inv.file(out.invoices[0].id))!.docx);
   assert.ok(["Advertising Services", "Hosting Services", "SEO Services", "175.00"].every(t => xml.includes(t)));
 
-  // SALES (one invoice per day): the 3 payments become 3 lines on one invoice.
+  // SALES (one invoice per day): the 3 payments become 3 lines on one invoice; lines 2+ from the saved list.
   const sales = await inv.parseSales("s.csv", b64(sheet), { firstNumber: "INV-0001", startDate: "", step: "day", description: "", combine: true });
-  assert.deepEqual(sales.rows[0].lines!.map(l => [l.description, l.amount]), [["Advertising Services", "100"], ["", "50"], ["", "25"]]);
+  assert.deepEqual(sales.rows[0].lines!.map(l => [l.description, l.amount]), [["Advertising Services", "100"], ["Hosting Services", "50"], ["Hosting Services", "25"]]);
   assert.equal(sales.rows[1].lines, undefined);
   const req = { senderId: setup.parties.sender[0].id, clientId: setup.parties.client[0].id };
-  await assert.rejects(inv.generateFrom({ ...req, rows: sales.rows }), /INV-0001: choose a description for line 2/u);
+  const blank = sales.rows.map(r => (r.lines ? { ...r, lines: r.lines.map((l, k) => (k ? { ...l, description: "" } : l)) } : r));
+  await assert.rejects(inv.generateFrom({ ...req, rows: blank }), /INV-0001: choose a description for line 2/u);
   const gen = await inv.generateFrom({ ...req, rows: pickRows(sales.rows) });
   assert.deepEqual(gen.invoices.map(i => [i.total, i.description]), [["175", "Advertising Services"], ["70", "Advertising Services"]]);
   const sx = await docText((await inv.file(gen.invoices[0].id))!.docx);
@@ -489,12 +492,12 @@ test("lines 2+ default: filled on upload in both modes, must be a saved descript
   const setup = await inv.setup();
   const gen = await inv.generateFrom({ senderId: setup.parties.sender[0].id, clientId: setup.parties.client[0].id, rows: sales.rows });
   assert.equal(gen.invoices[0].total, "175");
-  // Deleting the default description clears it.
+  // Deleting the default description clears it; blank lines then take the saved list in turn.
   const seo = setup.descriptions.find(d => d.text === "SEO Services")!;
   await inv.removeDescriptions([seo.id]);
   assert.equal((await inv.setup()).lineDefault, "");
   const after = await inv.parseUpload("p.csv", b64(sheet), "PV-0001", "Advertising Services", null);
-  assert.deepEqual(after.days[0].payments.map(p => p.description), [undefined, "", ""]);
+  assert.deepEqual(after.days[0].payments.map(p => p.description), [undefined, "Hosting Services", "Hosting Services"]);
 });
 
 
@@ -1163,4 +1166,31 @@ test("same list uploaded under Our Company and Bill To: Bill To fills in, a comp
 
   const gen = await inv.generateFrom({ senderId: sf.id, clientId: setup.parties.client[0].id, rows: pickRows(s.rows) });
   assert.deepEqual(gen.invoices.map(i => [i.billTo]), [["Webby Group"], ["Chainwire"], ["FINPR Agency"]]);
+});
+
+test("blank lines 2+ take the saved Descriptions list in turn; filled ones are kept", async () => {
+  // Helpers used by the page (also when a Descriptions file is uploaded after the payments).
+  const next = descriptionRotor(["Banner Ads", " ", "PR Article", "Social Posts"]);
+  const lines = [{ description: "Line one" }, { description: "" }, { description: "Mine", from: "wallet" as const }, { description: " " }, {}, {}];
+  assert.deepEqual(fillBlankLines(lines, next).map(l => [l.description, l.from]), [
+    ["Line one", undefined], ["Banner Ads", "list"], ["Mine", "wallet"], ["PR Article", "list"], ["Social Posts", "list"], ["Banner Ads", "list"],
+  ]);
+  assert.deepEqual(fillBlankLines([{ description: "a" }, { description: "" }], descriptionRotor([])), [{ description: "a" }, { description: "" }]);
+
+  // Server: without a saved list the lines stay blank (as before); with one, every blank line gets one of its texts.
+  const inv = new InvoiceService(oneClientStore());
+  const sheet = "Date,Amount,Wallet Address\n01-12-2026,10,WA\n01-12-2026,20,WA\n01-12-2026,30,WA\n02-12-2026,5,WB\n02-12-2026,6,WB\n";
+  const before = await inv.parseSales("p.csv", b64(sheet), { ...fill, combine: true });
+  assert.deepEqual(before.rows.flatMap(r => (r.lines ?? []).slice(1).map(l => l.description)), ["", "", ""]);
+  await inv.importDescriptions("d.csv", b64("Description\nBanner Ads\nPR Article\n"));
+  const after = await inv.parseSales("p.csv", b64(sheet), { ...fill, combine: true });
+  assert.deepEqual(after.rows.flatMap(r => (r.lines ?? []).slice(1).map(l => [l.description, l.from])),
+    [["Banner Ads", "list"], ["PR Article", "list"], ["Banner Ads", "list"]]);
+  // Line 1 keeps the invoice's own description; nothing invented.
+  assert.deepEqual(after.rows.map(r => r.description), ["Advertising Services", "Advertising Services"]);
+  const listed = new Set(["Banner Ads", "PR Article"]);
+  assert.ok(after.rows.every(r => (r.lines ?? []).slice(1).every(l => listed.has(l.description))));
+  // A remembered wallet description still wins over the list.
+  const s = await inv.parseSales("p.csv", b64("Date,Amount,Wallet Address,Description\n03-12-2026,1,WC,\n03-12-2026,2,WC,Video Ads\n"), { ...fill, combine: true });
+  assert.deepEqual(s.rows[0].lines!.slice(1).map(l => [l.description, l.from]), [["Video Ads", "file"]]);
 });

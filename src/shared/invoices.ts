@@ -182,8 +182,27 @@ export interface InvoiceLine {
   from?: LineSource;
 }
 
-/** file = the payments file's Description column, wallet = remembered for that wallet, default = the lines 2+ default. */
-export type LineSource = "file" | "wallet" | "default";
+/**
+ * file = the payments file's Description column, wallet = remembered for that wallet, default = the lines 2+ default,
+ * list = taken in turn from the saved Descriptions list (nothing else applied).
+ */
+export type LineSource = "file" | "wallet" | "default" | "list";
+
+/** Hands out the saved Descriptions list in order, starting again after the last one ("" when the list is empty). */
+export function descriptionRotor(texts: string[]): () => string {
+  const list = texts.map(t => t.trim()).filter(Boolean);
+  let k = 0;
+  return () => (list.length ? list[k++ % list.length] : "");
+}
+
+/** Lines 2+ (index ≥ 1) with no description get the next saved description; others are returned unchanged. */
+export function fillBlankLines<L extends { description?: string; from?: LineSource }>(lines: L[], next: () => string): L[] {
+  return lines.map((l, k) => {
+    if (k === 0 || (l.description ?? "").trim()) return l;
+    const text = next();
+    return text ? { ...l, description: text, from: "list" as const } : l;
+  });
+}
 
 /** A saved Wallet Address → description (for lines 2+), per mode. */
 export interface WalletDescription {

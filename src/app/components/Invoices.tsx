@@ -2,7 +2,7 @@
 import { LayoutThumb } from "./LayoutThumb";
 import { useCallback, useEffect, useState } from "react";
 import {
-  addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, DOC_LAYOUTS, displayDate, isIsoDate, modelPalette, money, numberRows,
+  addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, descriptionRotor, fillBlankLines, DOC_LAYOUTS, displayDate, isIsoDate, modelPalette, money, numberRows,
 } from "@/shared/invoices";
 import type {
   DayPayment, DocLayout, FromRow, InvoiceDescription, InvoiceLine, LineSource, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet, UploadedDescriptions, UploadedList,
@@ -676,6 +676,22 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
     description: line === 0 ? text : r.description,
     lines: r.lines?.map((l, k) => (k === line ? { ...l, description: text, from: undefined } : l)),
   })));
+  // Lines 2+ still without a description take the saved Descriptions list in turn — also right after a
+  // Descriptions file is uploaded with this table already loaded. Lines that have one are left alone.
+  const descriptionIds = setup.descriptions.map(d => d.id).join(",");
+  useEffect(() => {
+    if (!setup.descriptions.length) return;
+    setRows(rs => {
+      const next = descriptionRotor(setup.descriptions.map(d => d.text));
+      let changed = false;
+      const out = rs.map(r => {
+        if ((r.lines?.length ?? 0) < 2 || !r.lines!.some((l, k) => k > 0 && !(l.description ?? "").trim())) return r;
+        changed = true;
+        return { ...r, lines: fillBlankLines(r.lines!, next) };
+      });
+      return changed ? out : rs;
+    });
+  }, [descriptionIds]); // eslint-disable-line react-hooks/exhaustive-deps
   const salesLines = (r: FromRow): InvoiceLine[] => (r.lines ?? []).map((l, k) => (k === 0 ? { ...l, description: r.description } : l));
   const missing = missingLines(rows.filter(r => (r.lines?.length ?? 0) > 1).map(salesLines));
   const extraLines = rows.reduce((n, r) => n + Math.max(0, (r.lines?.length ?? 0) - 1), 0);
@@ -944,7 +960,7 @@ function DescriptionsCard({ descriptions, lineDefault, reload, notify, saved }: 
   );
 }
 
-const LINE_FROM: Record<LineSource, string> = { file: "from file", wallet: "↺ remembered", default: "default" };
+const LINE_FROM: Record<LineSource, string> = { file: "from file", wallet: "↺ remembered", default: "default", list: "from list" };
 
 /** "Set all lines 2+ to [description] [Apply]" above the preview table. */
 function SetAllLines({ descriptions, initial, count, onApply }: {
@@ -1135,6 +1151,21 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   const setLine = (i: number, line: number, text: string) => setDays(ds => ds.map((d, j) => (j !== i ? d : line === 0
     ? { ...d, description: text, payments: d.payments.map((p, k) => (k === 0 ? { ...p, from: undefined } : p)) }
     : { ...d, payments: d.payments.map((p, k) => (k === line ? { ...p, description: text, from: undefined } : p)) })));
+  // Same as SALES: blank lines 2+ take the saved Descriptions list in turn.
+  const descriptionIds = setup.descriptions.map(d => d.id).join(",");
+  useEffect(() => {
+    if (!setup.descriptions.length) return;
+    setDays(ds => {
+      const next = descriptionRotor(setup.descriptions.map(d => d.text));
+      let changed = false;
+      const out = ds.map(d => {
+        if (d.payments.length < 2 || !d.payments.some((p, k) => k > 0 && !(p.description ?? "").trim())) return d;
+        changed = true;
+        return { ...d, payments: fillBlankLines(d.payments, next) };
+      });
+      return changed ? out : ds;
+    });
+  }, [descriptionIds, days.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const dayLines = (d: Day): InvoiceLine[] => d.payments.map((p, k) => ({ wallet: p.wallet, amount: p.amount, from: p.from, description: k === 0 ? d.description : p.description ?? "" }));
   const missing = missingLines(days.filter(d => d.payments.length > 1).map(dayLines));
   const extraLines = days.reduce((n, d) => n + Math.max(0, d.payments.length - 1), 0);
