@@ -492,6 +492,15 @@ export function sampleCompaniesXlsx(): Promise<Buffer> {
   ], [28, 40, 12, 16, 60]);
 }
 
+/** Bill To list sample: optional Wallet Address (several wallets: comma-separated). */
+export function sampleClientsXlsx(): Promise<Buffer> {
+  return writeXlsx("Bill To", [
+    ["Company Name", "Address", "Shortcut", "Wallet Address"],
+    ["7searchppc", "29079 Whitegate Highland, CA 92346", "7SPPC", "TExampleClientWallet00000000000001"],
+    ["Example Client Ltd.", "12 Example Street, Example City", "EXCL", "0xExampleClientWallet0000000000000002, 0xExampleClientWallet0000000000000003"],
+  ], [28, 50, 12, 60]);
+}
+
 /** Company / client list sample for bulk import. */
 export function samplePartiesXlsx(): Promise<Buffer> {
   return writeXlsx("Companies", [

@@ -357,9 +357,10 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
           const { fileName, docx } = await inv.layoutPreview(q.mode, q.layout, q.senderId);
           return sendFile(res, fileName, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", docx), true;
         }
-        if (method === "GET" && (m = path.match(/^\/api\/invoices\/sample-(sales|parties|companies)\.xlsx$/u))) {
-          const kind = m[1] as "sales" | "parties" | "companies";
-          return sendFile(res, kind === "sales" ? "sales-invoices-sample.xlsx" : kind === "companies" ? "our-companies-sample.xlsx" : "companies-sample.xlsx",
+        if (method === "GET" && (m = path.match(/^\/api\/invoices\/sample-(sales|parties|companies|clients)\.xlsx$/u))) {
+          const kind = m[1] as "sales" | "parties" | "companies" | "clients";
+          const name = { sales: "sales-invoices-sample.xlsx", companies: "our-companies-sample.xlsx", clients: "bill-to-sample.xlsx", parties: "companies-sample.xlsx" }[kind];
+          return sendFile(res, name,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", await inv.sample(kind)), true;
         }
         if (method === "POST" && path === "/api/invoices/parse-sales") {

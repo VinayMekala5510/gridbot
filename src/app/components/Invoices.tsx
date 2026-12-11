@@ -177,7 +177,7 @@ function BulkImport({ kind, reload, notify, onDone, onImported }: {
       await reload();
       setWarnings(r.warnings);
       onImported({ name: fileName === "pasted.tsv" ? "Pasted rows" : fileName, detail: importDetail(r, PARTY_TEXT[kind].plural), ids: r.ids });
-      notify("ok", `Imported: ${r.added} added, ${r.updated} updated${r.unchanged ? `, ${r.unchanged} already up to date` : ""}${r.walletLinks ? `; ${r.walletLinks} wallet${r.walletLinks === 1 ? "" : "s"} linked to their Our Company` : ""}.`);
+      notify("ok", `Imported: ${r.added} added, ${r.updated} updated${r.unchanged ? `, ${r.unchanged} already up to date` : ""}${r.walletLinks ? `; ${r.walletLinks} wallet${r.walletLinks === 1 ? "" : "s"} linked to ${kind === "client" ? "their Bill To client" : "their Our Company"}` : ""}.`);
       if (!r.warnings.length) onDone();
     } catch (err) {
       notify("error", (err as Error).message);
@@ -203,9 +203,12 @@ function BulkImport({ kind, reload, notify, onDone, onImported }: {
         <b>Company Name</b> (or Company, Name, Vendor Name, Client Name), <b>Address</b> (or Company Address, Location) and{" "}
         <b>Shortcut</b> (or Prefix, Code — e.g. IDMG → IDMG-001, IDMG-002…){kind === "sender" && <>, and optionally <b>Document Model</b> (or{" "}
         Document Models, Model, Layout: Classic, Model 5, model5, 05 or 5 — small typos like mpdel1 are read too) and <b>Wallet Address</b> (or Wallet, Wallets,
-        Payment Wallet; several wallets in one cell: separate them with commas). When a sheet has both Company Address and Address, Address is the wallet</>}. A name that is already saved gets its address{kind === "sender" ? ", model" : ""} and
+        Payment Wallet; several wallets in one cell: separate them with commas). When a sheet has both Company Address and Address, Address is the wallet</>}
+        {kind === "client" && <>, and optionally <b>Wallet Address</b> (or Wallet, Wallets, Payment Wallet; several wallets in one cell: separate them with
+        commas). When a sheet has both Company Address and Address, Address is the wallet</>}. A name that is already saved gets its address{kind === "sender" ? ", model" : ""} and
         shortcut updated (blank cells keep the saved value); new names are added.
         {kind === "sender" && <> Each wallet is linked to its company: a payments file with that wallet then fills in that Our Company (and its Document Model) in the preview. A wallet listed under two companies is not linked.</>}
+        {kind === "client" && <> Each wallet is linked to its client: a payments file with that wallet then fills in that Bill To (and continues its invoice numbers) in the preview. A wallet listed under two clients is not linked.</>}
       </p>
       <div className="inline wrap">
         <label className="btn secondary file-btn">
@@ -213,7 +216,7 @@ function BulkImport({ kind, reload, notify, onDone, onImported }: {
           <input type="file" accept=".xlsx,.csv,.tsv,.txt" hidden disabled={busy}
             onChange={e => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
         </label>
-        <button type="button" className="btn ghost" onClick={() => download(kind === "sender" ? "/api/invoices/sample-companies.xlsx" : "/api/invoices/sample-parties.xlsx")}>Download Sample Excel</button>
+        <button type="button" className="btn ghost" onClick={() => download(kind === "sender" ? "/api/invoices/sample-companies.xlsx" : kind === "client" ? "/api/invoices/sample-clients.xlsx" : "/api/invoices/sample-parties.xlsx")}>Download Sample Excel</button>
       </div>
       <Field label="…or paste rows copied from Excel, including the header row (Company Name, Address)">
         <textarea rows={4} value={paste} onChange={e => setPaste(e.target.value)} placeholder={"Company Name\tAddress\tShortcut\nAcme Ltd.\t1 Main St, City\tACME"} />

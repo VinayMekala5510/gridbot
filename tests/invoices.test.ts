@@ -10,7 +10,7 @@ import { dayParts } from "../src/server/invoices/classic";
 import { InvoiceError, InvoiceService } from "../src/server/invoices/service";
 import {
   dayTotal, dayWallets, groupByDate, parseAmount, parseDate, readCsv, readTable, readUpload, rowsToParties, rowsToPayments, rowsToSales,
-  sampleCompaniesXlsx, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx, shortDateOrder, writeXlsx,
+  sampleClientsXlsx, sampleCompaniesXlsx, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx, shortDateOrder, writeXlsx,
 } from "../src/server/invoices/sheet";
 import { MemoryStore } from "../src/server/store/memory";
 
@@ -894,10 +894,10 @@ test("Our Company list: Wallet Address column links each wallet to its company; 
   const styles = await (await JSZip.loadAsync((await inv.file(gen.invoices[0].id))!.docx)).file("word/styles.xml")!.async("string");
   assert.ok(styles.includes(layoutSpec("m07")!.font));
 
-  // Bill To lists ignore the column.
-  const c = await inv.importParties("client", "clients.csv", b64("Company Name,Address,Wallet Address\nClient X,1 Road,WC1\n"));
+  // Vendor lists ignore the column (Bill To lists read it: see the Bill To test).
+  const c = await inv.importParties("vendor", "vendors.csv", b64("Company Name,Address,Wallet Address\nVendor X,1 Road,WV1\n"));
   assert.equal(c.walletLinks, 0);
-  assert.ok(c.warnings.some(w => /read only for Our Company lists/u.test(w)));
+  assert.ok(c.warnings.some(w => /read only for Our Company and Bill To lists/u.test(w)));
   // The Our Company sample has the new columns.
   const sample = await JSZip.loadAsync(await inv.sample("companies"));
   const sheetXml = await sample.file("xl/worksheets/sheet1.xml")!.async("string");
@@ -974,4 +974,48 @@ test("two-digit-year dates: order decided from the whole column", () => {
   // 4-digit years are not affected.
   assert.equal(parseDate("2026-06-25 11:36:39", "ymd"), "2026-06-25");
   assert.equal(parseDate("25-06-2026 11:36", "ymd"), "2026-06-25");
+});
+
+test("Bill To list: Wallet Address column links each wallet to its client; payments pre-fill that Bill To and its numbering", async () => {
+  const inv = new InvoiceService(oneClientStore());
+  const setup = await inv.setup();
+  const main = setup.parties.sender.find(p => /STRING FINTECH/u.test(p.name))!;
+  const defaultClient = setup.parties.client[0];
+  // Flexible headers, any order: "address" is the wallet because "Company address" is there.
+  const sheet = [
+    "address,company,Company address,shortcut",
+    `"WC1, WC2",Client One Ltd,1 Road London,CONE`,
+    "WC3,Client Two Ltd,2 Road Paris,CTWO",
+    "WDUP,Client Three Ltd,3 Road,CTHR",
+    "WDUP,Client Four Ltd,4 Road,CFOU",
+  ].join("\n");
+  const r = await inv.importParties("client", "bill-to.csv", b64(sheet));
+  assert.equal(r.walletLinks, 3, JSON.stringify(r));
+  assert.ok(r.warnings.some(w => /Wallet WDUP is listed under Client Three Ltd and Client Four Ltd — not linked; keep it under one client/u.test(w)), r.warnings.join("|"));
+  const clients = (await inv.setup()).parties.client;
+  const one = clients.find(p => p.name === "Client One Ltd")!;
+  const two = clients.find(p => p.name === "Client Two Ltd")!;
+  assert.equal(one.address, "1 Road London");
+
+  // Payments (Our Company = STRING FINTECH): each row gets its client, marked linked, and that client's numbers.
+  const s = await inv.parseSales("p.csv", b64("Date,Amount,Wallet Address\n01-12-2026,10,WC1\n02-12-2026,20,WC2\n03-12-2026,30,WC3\n04-12-2026,40,WDUP\n05-12-2026,50,WNEW\n"),
+    { ...fill, firstNumber: "", combine: false, clientId: defaultClient.id });
+  assert.deepEqual(s.rows.map(x => [x.amount, x.clientId, x.linkedTo]), [
+    ["10", one.id, one.id], ["20", one.id, one.id], ["30", two.id, two.id], ["40", null, null], ["50", null, null],
+  ]);
+  assert.deepEqual(s.rows.slice(0, 3).map(x => x.number), ["CONE-001", "CONE-002", "CTWO-001"]);
+
+  // Generate: invoices go to the linked clients (rows without one use the Bill To chosen on the page).
+  const gen = await inv.generateFrom({ senderId: main.id, clientId: defaultClient.id, rows: s.rows });
+  assert.deepEqual(gen.invoices.map(i => i.billTo), ["Client One Ltd", "Client One Ltd", "Client Two Ltd", defaultClient.name, defaultClient.name]);
+  // A manual change on Generate is remembered: WC3 moved to Client One.
+  const s2 = await inv.parseSales("p.csv", b64("Date,Amount,Wallet Address\n06-12-2026,5,WC3\n"), { ...fill, combine: false, clientId: defaultClient.id });
+  await inv.generateFrom({ senderId: main.id, clientId: defaultClient.id, rows: s2.rows.map(x => ({ ...x, clientId: one.id })) });
+  const s3 = await inv.parseSales("p.csv", b64("Date,Amount,Wallet Address\n07-12-2026,5,WC3\n"), { ...fill, combine: false, clientId: defaultClient.id });
+  assert.equal(s3.rows[0].clientId, one.id);
+
+  // The Bill To sample has the Wallet Address column and reads back without notes.
+  const sample = rowsToParties(await readTable("c.xlsx", await sampleClientsXlsx()));
+  assert.deepEqual(sample.warnings, []);
+  assert.deepEqual(sample.rows.map(x => x.wallets.length), [1, 2]);
 });

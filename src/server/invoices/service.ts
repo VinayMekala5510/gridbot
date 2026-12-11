@@ -10,7 +10,7 @@ import type { FromInvoice } from "./docx";
 import { classicInvoiceDocx } from "./classic";
 import { checkLetterhead, LetterheadError, readLetterhead } from "./letterhead";
 import {
-  dayTotal, dayWallets, groupByDate, readTable, readUpload, rowsToDescriptions, rowsToParties, rowsToSales, sampleCompaniesXlsx, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx,
+  dayTotal, dayWallets, groupByDate, readTable, readUpload, rowsToDescriptions, rowsToParties, rowsToSales, sampleClientsXlsx, sampleCompaniesXlsx, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx,
   SheetError,
 } from "./sheet";
 import type { SalesFill } from "./sheet";
@@ -375,8 +375,9 @@ export class InvoiceService {
     return { days, rows: rows.length, remembered: days.filter(d => d.linkedTo).length, rememberedIssuer: days.filter(d => d.companyLinked).length, warnings };
   }
 
-  sample(kind: "vendor" | "sales" | "parties" | "companies" = "vendor"): Promise<Buffer> {
+  sample(kind: "vendor" | "sales" | "parties" | "companies" | "clients" = "vendor"): Promise<Buffer> {
     if (kind === "companies") return sampleCompaniesXlsx();
+    if (kind === "clients") return sampleClientsXlsx();
     return kind === "sales" ? sampleSalesXlsx() : kind === "parties" ? samplePartiesXlsx() : sampleXlsx();
   }
 
@@ -440,8 +441,8 @@ export class InvoiceService {
       warnings.push("Document Model is read only for Our Company lists — ignored here");
       for (const r of rows) delete r.layout;
     }
-    if (kind !== "sender" && rows.some(r => r.wallets.length)) {
-      warnings.push("Wallet Address is read only for Our Company lists — ignored here");
+    if (kind !== "sender" && kind !== "client" && rows.some(r => r.wallets.length)) {
+      warnings.push("Wallet Address is read only for Our Company and Bill To lists — ignored here");
       for (const r of rows) r.wallets = [];
     }
     const saved = await this.store.listInvoiceParties(kind);
@@ -480,14 +481,16 @@ export class InvoiceService {
         added++;
       }
     }
-    // Wallet Address column: wallet → Our Company, used to pre-fill the issuer when a payments file has that wallet.
-    // A wallet listed under two companies is not linked to either (the file has to say which one).
+    // Wallet Address column: wallet → Our Company (pre-fills the issuer) or wallet → Bill To client (pre-fills the
+    // client and its numbering) when a payments file has that wallet. A wallet listed under two companies is not
+    // linked to either (the file has to say which one).
     const pairs: { wallet: string; party: InvoiceParty }[] = [];
+    const noun = kind === "client" ? "client" : "company";
     for (const [wallet, owners] of walletOwners) {
-      if (owners.length > 1) warnings.push(`Wallet ${wallet} is listed under ${owners.map(p => p.name).join(" and ")} — not linked; keep it under one company`);
+      if (owners.length > 1) warnings.push(`Wallet ${wallet} is listed under ${owners.map(p => p.name).join(" and ")} — not linked; keep it under one ${noun}`);
       else pairs.push({ wallet, party: owners[0] });
     }
-    await this.remember("co-sales", pairs);
+    if (pairs.length) await this.remember(kind === "client" ? "client" : "co-sales", pairs);
     if (ids.size) {
       const list: UploadedList = { name: fileName === "pasted.tsv" ? "Pasted rows" : fileName.slice(0, 200), ids: [...ids], added, updated, unchanged };
       await this.store.setSetting(listSetting(kind), JSON.stringify(list));
