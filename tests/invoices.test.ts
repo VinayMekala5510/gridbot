@@ -10,7 +10,7 @@ import { dayParts } from "../src/server/invoices/classic";
 import { InvoiceError, InvoiceService } from "../src/server/invoices/service";
 import {
   dayTotal, dayWallets, groupByDate, parseAmount, parseDate, readCsv, readTable, readUpload, rowsToParties, rowsToPayments, rowsToSales,
-  samplePartiesXlsx, sampleSalesXlsx, sampleXlsx, writeXlsx,
+  sampleCompaniesXlsx, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx, writeXlsx,
 } from "../src/server/invoices/sheet";
 import { MemoryStore } from "../src/server/store/memory";
 
@@ -208,7 +208,7 @@ test("VENDOR: one voucher per date, extra columns ignored", () => {
 test("company lists: only Company Name and Address are read", () => {
   const csv = "ID,Company Name,Email,Address,Name,Phone\n1,Acme Ltd.,a@acme.com,1 Main St,IGNORED,555\n2,,x@y.z,No name,Also ignored,\n";
   const { rows, warnings } = rowsToParties(readCsv(csv));
-  assert.deepEqual(rows, [{ name: "Acme Ltd.", address: "1 Main St", prefix: "" }]);
+  assert.deepEqual(rows, [{ name: "Acme Ltd.", address: "1 Main St", prefix: "", wallets: [] }]);
   assert.equal(warnings.length, 1);
   // "Name" or "Company" alone is not the Company Name header.
   assert.throws(() => rowsToParties(readCsv("Name,Address\nAcme,1 Main St")), /"Company Name"/u);
@@ -224,6 +224,9 @@ test("sample sheets read back with the strict headers", async () => {
   ]);
   assert.equal((await readUpload("v.xlsx", await sampleXlsx())).rows.length, 4);
   assert.equal(rowsToParties(await readTable("p.xlsx", await samplePartiesXlsx())).rows.length, 2);
+  const ours = rowsToParties(await readTable("c.xlsx", await sampleCompaniesXlsx()));
+  assert.deepEqual(ours.warnings, []);
+  assert.deepEqual(ours.rows.map(r => [r.layout, r.wallets.length]), [["classic", 1], ["m05", 2]]);
 });
 
 test("service: strict uploads use the page's Bill To / vendor; bulk import upserts addresses", async () => {
@@ -855,4 +858,47 @@ test("Descriptions file: kept for the × after a reload; × (or Clear all) remov
   assert.ok((await inv.setup()).descriptionsFile);
   await inv.removeDescriptions(null);
   assert.equal((await inv.setup()).descriptionsFile, null);
+});
+
+test("Our Company list: Wallet Address column links each wallet to its company; payments then pre-fill that company and its model", async () => {
+  const inv = new InvoiceService(oneClientStore());
+  const setup = await inv.setup();
+  const main = setup.parties.sender[0];
+  const client = setup.parties.client[0].id;
+  // An earlier link (from Generate) that the file moves to another company.
+  const s0 = await inv.parseSales("s.csv", b64("Date,Amount,Wallet Address\n01-12-2026,10,WMOVE\n"), fill);
+  await inv.generateFrom({ senderId: main.id, clientId: client, rows: s0.rows });
+
+  const sheet = [
+    "Company Name,Address,Shortcut,Document Model,Wallet Address",
+    `Alpha Ltd,1 Road,ALPH,Model 7,"WA1, WA2;WMOVE"`,
+    "Beta Ltd,2 Road,BETA,,WB1",
+    "Gamma Ltd,3 Road,GAMA,Classic,WB1",
+    `${main.name},,,,WMAIN`,
+  ].join("\n");
+  const r = await inv.importParties("sender", "companies.csv", b64(sheet));
+  assert.equal(r.walletLinks, 4, JSON.stringify(r));
+  assert.ok(r.warnings.some(w => /Wallet WB1 is listed under Beta Ltd and Gamma Ltd — not linked/u.test(w)), r.warnings.join("|"));
+  const senders = (await inv.setup()).parties.sender;
+  const alpha = senders.find(p => p.name === "Alpha Ltd")!;
+
+  // Payments: each wallet comes back with its Our Company (marked linked); the conflicting and unknown ones do not.
+  const s = await inv.parseSales("s.csv", b64("Date,Amount,Wallet Address\n02-12-2026,1,WA1\n02-12-2026,2,WA2\n02-12-2026,3,WMOVE\n02-12-2026,4,WB1\n02-12-2026,5,WMAIN\n02-12-2026,6,WNEW\n"), { ...fill, combine: false });
+  // Rows in file order: WA1, WA2, WMOVE, WB1, WMAIN, WNEW.
+  assert.deepEqual(s.rows.map(x => [x.amount, x.senderId, x.senderLinked]),
+    [["1", alpha.id, alpha.id], ["2", alpha.id, alpha.id], ["3", alpha.id, alpha.id], ["4", null, null], ["5", main.id, main.id], ["6", null, null]]);
+  // The model comes from the company: Alpha's invoices use Model 07.
+  const gen = await inv.generateFrom({ senderId: main.id, clientId: client, rows: [s.rows[0]] });
+  assert.equal(gen.invoices[0].issuer, "Alpha Ltd");
+  const styles = await (await JSZip.loadAsync((await inv.file(gen.invoices[0].id))!.docx)).file("word/styles.xml")!.async("string");
+  assert.ok(styles.includes(layoutSpec("m07")!.font));
+
+  // Bill To lists ignore the column.
+  const c = await inv.importParties("client", "clients.csv", b64("Company Name,Address,Wallet Address\nClient X,1 Road,WC1\n"));
+  assert.equal(c.walletLinks, 0);
+  assert.ok(c.warnings.some(w => /read only for Our Company lists/u.test(w)));
+  // The Our Company sample has the new columns.
+  const sample = await JSZip.loadAsync(await inv.sample("companies"));
+  const sheetXml = await sample.file("xl/worksheets/sheet1.xml")!.async("string");
+  assert.ok(sheetXml.includes("Document Model") && sheetXml.includes("Wallet Address"));
 });

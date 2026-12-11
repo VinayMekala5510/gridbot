@@ -10,7 +10,7 @@ import type { FromInvoice } from "./docx";
 import { classicInvoiceDocx } from "./classic";
 import { checkLetterhead, LetterheadError, readLetterhead } from "./letterhead";
 import {
-  dayTotal, dayWallets, groupByDate, readTable, readUpload, rowsToDescriptions, rowsToParties, rowsToSales, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx,
+  dayTotal, dayWallets, groupByDate, readTable, readUpload, rowsToDescriptions, rowsToParties, rowsToSales, sampleCompaniesXlsx, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx,
   SheetError,
 } from "./sheet";
 import type { SalesFill } from "./sheet";
@@ -375,7 +375,8 @@ export class InvoiceService {
     return { days, rows: rows.length, remembered: days.filter(d => d.linkedTo).length, rememberedIssuer: days.filter(d => d.companyLinked).length, warnings };
   }
 
-  sample(kind: "vendor" | "sales" | "parties" = "vendor"): Promise<Buffer> {
+  sample(kind: "vendor" | "sales" | "parties" | "companies" = "vendor"): Promise<Buffer> {
+    if (kind === "companies") return sampleCompaniesXlsx();
     return kind === "sales" ? sampleSalesXlsx() : kind === "parties" ? samplePartiesXlsx() : sampleXlsx();
   }
 
@@ -439,9 +440,21 @@ export class InvoiceService {
       warnings.push("Document Model is read only for Our Company lists — ignored here");
       for (const r of rows) delete r.layout;
     }
+    if (kind !== "sender" && rows.some(r => r.wallets.length)) {
+      warnings.push("Wallet Address is read only for Our Company lists — ignored here");
+      for (const r of rows) r.wallets = [];
+    }
     const saved = await this.store.listInvoiceParties(kind);
     let added = 0, updated = 0, unchanged = 0;
     const ids = new Set<number>();
+    const walletOwners = new Map<string, InvoiceParty[]>();
+    const own = (r: (typeof rows)[number], p: InvoiceParty) => {
+      for (const w of r.wallets) {
+        const list = walletOwners.get(w) ?? [];
+        if (!list.some(x => x.id === p.id)) list.push(p);
+        walletOwners.set(w, list);
+      }
+    };
     for (const r of rows) {
       const old = saved.find(p => p.name.trim().toLowerCase() === r.name.toLowerCase());
       let prefix = r.prefix || old?.prefix || "";
@@ -454,22 +467,32 @@ export class InvoiceService {
         const address = r.address || old.address;
         ids.add(old.id);
         const layout = r.layout ?? old.layout;
-        if (address === old.address && prefix === old.prefix && layout === old.layout) { unchanged++; continue; }
+        if (address === old.address && prefix === old.prefix && layout === old.layout) { unchanged++; own(r, old); continue; }
         const p = await this.store.saveInvoiceParty({ id: old.id, kind, name: old.name, address, contact: old.contact, prefix, layout: r.layout });
         saved[saved.indexOf(old)] = p;
+        own(r, p);
         updated++;
       } else {
         const p = await this.store.saveInvoiceParty({ kind, name: r.name, address: r.address, contact: "", logo: null, prefix, layout: r.layout });
         saved.push(p);
         ids.add(p.id);
+        own(r, p);
         added++;
       }
     }
+    // Wallet Address column: wallet → Our Company, used to pre-fill the issuer when a payments file has that wallet.
+    // A wallet listed under two companies is not linked to either (the file has to say which one).
+    const pairs: { wallet: string; party: InvoiceParty }[] = [];
+    for (const [wallet, owners] of walletOwners) {
+      if (owners.length > 1) warnings.push(`Wallet ${wallet} is listed under ${owners.map(p => p.name).join(" and ")} — not linked; keep it under one company`);
+      else pairs.push({ wallet, party: owners[0] });
+    }
+    await this.remember("co-sales", pairs);
     if (ids.size) {
       const list: UploadedList = { name: fileName === "pasted.tsv" ? "Pasted rows" : fileName.slice(0, 200), ids: [...ids], added, updated, unchanged };
       await this.store.setSetting(listSetting(kind), JSON.stringify(list));
     }
-    return { added, updated, unchanged, warnings, ids: [...ids] };
+    return { added, updated, unchanged, warnings, ids: [...ids], walletLinks: pairs.length };
   }
 
   /**

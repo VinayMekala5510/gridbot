@@ -27,7 +27,7 @@ const prefixLookup = (parties: InvoiceParty[], fallbackId: number | null) => (id
 
 /** An uploaded file: its name, a short result, and the ids of the profiles a company list saved. */
 type Uploaded = { name: string; detail: string; ids?: number[] };
-type ImportResult = { added: number; updated: number; unchanged: number; warnings: string[]; ids: number[] };
+type ImportResult = { added: number; updated: number; unchanged: number; warnings: string[]; ids: number[]; walletLinks?: number };
 
 const importDetail = (r: Pick<ImportResult, "ids" | "added" | "updated"> & { warnings?: string[] }, plural: string) =>
   `${r.ids.length} ${plural} · ${r.added} added, ${r.updated} updated${r.warnings?.length ? ` · ${r.warnings.length} note${r.warnings.length === 1 ? "" : "s"}` : ""}`;
@@ -177,7 +177,7 @@ function BulkImport({ kind, reload, notify, onDone, onImported }: {
       await reload();
       setWarnings(r.warnings);
       onImported({ name: fileName === "pasted.tsv" ? "Pasted rows" : fileName, detail: importDetail(r, PARTY_TEXT[kind].plural), ids: r.ids });
-      notify("ok", `Imported: ${r.added} added, ${r.updated} updated${r.unchanged ? `, ${r.unchanged} already up to date` : ""}.`);
+      notify("ok", `Imported: ${r.added} added, ${r.updated} updated${r.unchanged ? `, ${r.unchanged} already up to date` : ""}${r.walletLinks ? `; ${r.walletLinks} wallet${r.walletLinks === 1 ? "" : "s"} linked to their Our Company` : ""}.`);
       if (!r.warnings.length) onDone();
     } catch (err) {
       notify("error", (err as Error).message);
@@ -201,8 +201,9 @@ function BulkImport({ kind, reload, notify, onDone, onImported }: {
       <p className="muted small">
         Only these header columns are read — every other column is ignored: <b>Company Name</b>, <b>Address</b> and{" "}
         <b>Shortcut</b> (or <b>Prefix</b>, e.g. IDMG → IDMG-001, IDMG-002…){kind === "sender" && <>, and optionally <b>Document Model</b> (or{" "}
-        <b>Document Models</b>: Classic, Model 5, model5, 05 or 5)</>}. A name that is already saved gets its address{kind === "sender" ? ", model" : ""} and
+        <b>Document Models</b>: Classic, Model 5, model5, 05 or 5) and <b>Wallet Address</b> (several wallets in one cell: separate them with commas)</>}. A name that is already saved gets its address{kind === "sender" ? ", model" : ""} and
         shortcut updated (blank cells keep the saved value); new names are added.
+        {kind === "sender" && <> Each wallet is linked to its company: a payments file with that wallet then fills in that Our Company (and its Document Model) in the preview. A wallet listed under two companies is not linked.</>}
       </p>
       <div className="inline wrap">
         <label className="btn secondary file-btn">
@@ -210,7 +211,7 @@ function BulkImport({ kind, reload, notify, onDone, onImported }: {
           <input type="file" accept=".xlsx,.csv,.tsv,.txt" hidden disabled={busy}
             onChange={e => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
         </label>
-        <button type="button" className="btn ghost" onClick={() => download("/api/invoices/sample-parties.xlsx")}>Download Sample Excel</button>
+        <button type="button" className="btn ghost" onClick={() => download(kind === "sender" ? "/api/invoices/sample-companies.xlsx" : "/api/invoices/sample-parties.xlsx")}>Download Sample Excel</button>
       </div>
       <Field label="…or paste rows copied from Excel, including the header row (Company Name, Address)">
         <textarea rows={4} value={paste} onChange={e => setPaste(e.target.value)} placeholder={"Company Name\tAddress\tShortcut\nAcme Ltd.\t1 Main St, City\tACME"} />

@@ -33,6 +33,8 @@ export const PARTY_HEADERS = {
   name: ["company name"], address: ["address"], prefix: ["shortcut", "prefix"],
   // Optional, Our Company lists only: Classic or Model 01–50.
   model: ["document model", "document models"],
+  // Optional, Our Company lists only: payment wallet(s) this company issues for (several: comma, semicolon or new line).
+  wallet: ["wallet address", "wallet addresses", "wallet", "wallets", "payment wallet", "address of wallet"],
 } as const;
 
 /**
@@ -338,6 +340,8 @@ export interface PartySheetRow {
   name: string; address: string; prefix: string;
   /** From the Document Model column; missing = blank cell, no column, or not a model (warned). */
   layout?: DocLayout;
+  /** From the Wallet Address column: each wallet once, as written. */
+  wallets: string[];
 }
 
 /** Company / client list → profiles. Only the "Company Name", "Address" and "Shortcut" / "Prefix" columns are read. */
@@ -356,7 +360,12 @@ export function rowsToParties(rows: string[][]): { rows: PartySheetRow[]; warnin
     const modelText = get(rows[i], "model");
     const layout = modelText ? parseDocLayout(modelText) : null;
     if (modelText && !layout) warnings.push(`Row ${i + 1}: Document Model "${modelText}" is not Classic or Model 1–50 — not changed`);
-    out.push({ name: name.slice(0, 200), address: get(rows[i], "address").slice(0, 500), prefix, ...(layout ? { layout } : {}) });
+    const wallets: string[] = [];
+    for (const w of get(rows[i], "wallet").split(/[,;\r\n]+/u).map(x => x.trim()).filter(Boolean)) {
+      if (w.length > 200) warnings.push(`Row ${i + 1}: wallet "${w.slice(0, 24)}…" is longer than 200 characters — skipped`);
+      else if (!wallets.includes(w)) wallets.push(w);
+    }
+    out.push({ name: name.slice(0, 200), address: get(rows[i], "address").slice(0, 500), prefix, ...(layout ? { layout } : {}), wallets });
   }
   if (!out.length) throw new SheetError("No company names found under the \"Company Name\" header");
   if (out.length > 1000) throw new SheetError("Too many rows (1,000 at most per import)");
@@ -401,6 +410,15 @@ export function sampleXlsx(): Promise<Buffer> {
 /** SALES sample: same columns as the VENDOR one. */
 export function sampleSalesXlsx(): Promise<Buffer> {
   return sampleXlsx();
+}
+
+/** Our Company list sample: optional Document Model and Wallet Address (several wallets: comma-separated). */
+export function sampleCompaniesXlsx(): Promise<Buffer> {
+  return writeXlsx("Our Companies", [
+    ["Company Name", "Address", "Shortcut", "Document Model", "Wallet Address"],
+    ["Example Issuer Ltd.", "1 Example Road, Hong Kong", "EXIS", "Classic", "TExampleWalletAddress0000000000001"],
+    ["Second Issuer Ltd.", "2 Sample Street, Singapore", "SCIS", "Model 5", "0xExampleWallet0000000000000000000002, 0xExampleWallet0000000000000000000003"],
+  ], [28, 40, 12, 16, 60]);
 }
 
 /** Company / client list sample for bulk import. */
