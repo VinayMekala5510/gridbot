@@ -127,6 +127,7 @@ const salesUploadSchema = z.object({
   step: z.enum(["day", "month"]).default("day"), description: z.string().max(500).default(""),
   combine: z.boolean().default(false),
   clientId: z.number().int().positive().nullable().default(null),
+  senderId: z.number().int().positive().nullable().default(null),
 });
 const descriptionsImportSchema = z.object({ fileName: z.string().max(200), data: z.string().max(INVOICE_BODY) });
 const lineDefaultSchema = z.object({ text: z.string().max(500) });

@@ -590,16 +590,16 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   /** Numbering for clients without a shortcut. */
   const [firstNumber, setFirstNumber] = useState("INV-0001");
   const [rows, setRows] = useState<FromRow[]>(() => [{
-    number: numberRows([null], prefixLookup(clients, preferredId(clients)), setup.counters.from, "INV-0001", true)[0],
+    number: numberRows([null], prefixLookup(senders, preferredId(senders)), setup.counters.from, "INV-0001", true)[0],
     date: today(), description: "Advertising Services", amount: "", walletId: setup.wallets[0]?.id ?? null,
   }]);
   const [busy, setBusy] = useState(false);
 
-  /** Numbers follow each row's client: its own shortcut sequence (continuing from history) or the default numbering. */
-  const renumber = useCallback((rs: FromRow[], billTo: number | null = clientId, first: string = firstNumber) => {
-    const nums = numberRows(rs.map(r => r.clientId ?? null), prefixLookup(clients, billTo), setup.counters.from, first, true);
+  /** Numbers follow each row's Our Company (the issuer): its shortcut sequence (continuing from history) or the default numbering. */
+  const renumber = useCallback((rs: FromRow[], from: number | null = senderId, first: string = firstNumber) => {
+    const nums = numberRows(rs.map(r => r.senderId ?? null), prefixLookup(senders, from), setup.counters.from, first, true);
     return rs.map((r, i) => (r.number === nums[i] ? r : { ...r, number: nums[i] }));
-  }, [clients, clientId, firstNumber, setup.counters.from]);
+  }, [senders, senderId, firstNumber, setup.counters.from]);
 
   // Counters move on after every Generate (and profiles may get a new shortcut): keep the numbers current.
   useEffect(() => { setRows(rs => renumber(rs)); }, [setup]);
@@ -634,7 +634,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
       const data = (await readFile(file)).replace(/^data:[^,]*,/u, "");
       const first = rows[0];
       const r = await api<{ rows: FromRow[]; remembered: number; rememberedIssuer: number; warnings: string[] }>("/api/invoices/parse-sales", "POST", {
-        fileName: file.name, data, firstNumber, startDate: first?.date ?? "", step, description: first?.description ?? "", combine, clientId,
+        fileName: file.name, data, firstNumber, startDate: first?.date ?? "", step, description: first?.description ?? "", combine, clientId, senderId,
       });
       const defaultWallet = setup.wallets[0]?.id ?? null;
       setRows(r.rows.map(x => ({ ...x, walletId: x.walletId ?? defaultWallet })));
@@ -711,8 +711,10 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   const setAllLines = (text: string) => setRows(rs => rs.map(r => ((r.lines?.length ?? 0) > 1
     ? { ...r, lines: r.lines!.map((l, k) => (k ? { ...l, description: text, from: undefined } : l)) } : r)));
   const setClient = (i: number, id: number | null) => setRows(rs => renumber(rs.map((r, j) => (j === i ? { ...r, clientId: id } : r))));
-  const changeBillTo = (id: number) => { setClientId(id); setRows(rs => renumber(rs, id)); };
-  const changeFirst = (v: string) => { setFirstNumber(v); setRows(rs => renumber(rs, clientId, v)); };
+  const changeBillTo = (id: number) => setClientId(id);
+  const changeFirst = (v: string) => { setFirstNumber(v); setRows(rs => renumber(rs, senderId, v)); };
+  const changeFrom = (id: number | null) => { setSenderId(id); setRows(rs => renumber(rs, id)); };
+  const setRowSender = (i: number, id: number | null) => setRows(rs => renumber(rs.map((r, j) => (j === i ? { ...r, senderId: id } : r))));
 
   async function generate() {
     if (!senderId || !clientId) return notify("error", "Pick Our Company and Bill To first.");
@@ -736,7 +738,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   return (
     <div className="form-grid">
       <Card title="From / Bill To" icon="✉">
-        <PartyPicker kind="sender" parties={senders} value={senderId} onChange={setSenderId} reload={reload} notify={notify} saved={setup.lists?.sender} letterheads={setup.letterheads ?? {}} />
+        <PartyPicker kind="sender" parties={senders} value={senderId} onChange={changeFrom} reload={reload} notify={notify} saved={setup.lists?.sender} letterheads={setup.letterheads ?? {}} />
         <PartyPicker kind="client" parties={clients} value={clientId} onChange={changeBillTo} reload={reload} notify={notify} saved={setup.lists?.client} />
       </Card>
       <Card title="Payment wallet" icon="◈">
@@ -792,7 +794,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
                 return [
                 <tr key={i} className={multi ? "has-lines" : undefined}>
                   <td className="muted">{i + 1}</td>
-                  <td><IssuerCell senders={senders} pageId={senderId} value={r.senderId} linked={r.senderLinked} onChange={id => set(i, { senderId: id })} /></td>
+                  <td><IssuerCell senders={senders} pageId={senderId} value={r.senderId} linked={r.senderLinked} onChange={id => setRowSender(i, id)} /></td>
                   <td>
                     <div className="party-cell">
                       <select value={r.clientId && r.clientId !== clientId ? r.clientId : ""} onChange={e => setClient(i, e.target.value ? Number(e.target.value) : null)}>

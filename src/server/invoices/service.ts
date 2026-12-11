@@ -34,8 +34,8 @@ const partyPrefix = (parties: InvoiceParty[], fallbackId: number | null) => (id:
   parties.find(p => p.id === (id ?? fallbackId))?.prefix ?? "";
 
 /** Profiles created the first time the Invoices page is used (all editable). */
-const DEFAULT_PARTIES: { kind: InvoicePartyKind; name: string; address: string; contact: string }[] = [
-  { kind: "sender", name: "STRING FINTECH HK LTD.", address: "Flat/RM 606 6/F Hollywood Centre, 77-91 Queen's Road West, Sheung Wan, HK", contact: "info@stringfintech.com" },
+const DEFAULT_PARTIES: { kind: InvoicePartyKind; name: string; address: string; contact: string; prefix?: string }[] = [
+  { kind: "sender", name: "STRING FINTECH HK LTD.", address: "Flat/RM 606 6/F Hollywood Centre, 77-91 Queen's Road West, Sheung Wan, HK", contact: "info@stringfintech.com", prefix: "SFHK" },
   { kind: "client", name: "7searchppc", address: "29079 Whitegate Highland, CA 92346", contact: "" },
 ];
 /** STRING FINTECH HK LTD. is also added to Bill To once (the page selects it by default on both sides). */
@@ -43,6 +43,9 @@ const OWN_COMPANY = DEFAULT_PARTIES[0];
 const OWN_CLIENT_SETTING = "invoice.ownCompanyBillTo";
 /** STRING FINTECH HK LTD. is reset to the Classic design once (its original orange invoice with logo). */
 const OWN_CLASSIC_SETTING = "invoice.ownCompanyClassic";
+/** STRING FINTECH HK LTD. (Our Company) gets the SFHK shortcut once: its invoice numbers are SFHK-…. */
+const OWN_PREFIX = "SFHK";
+const OWN_PREFIX_SETTING = "invoice.ownCompanyPrefix";
 /** Setting holding the last uploaded list of a kind. */
 const listSetting = (kind: InvoicePartyKind) => `invoice.list.${kind}`;
 const DESCRIPTIONS_FILE_SETTING = "invoice.list.descriptions";
@@ -100,6 +103,15 @@ export class InvoiceService {
         }
       }
       await this.store.setSetting(OWN_CLASSIC_SETTING, "1");
+    }
+    // Only once: STRING FINTECH HK LTD. (Our Company) gets SFHK unless another Our Company already has it; a later edit stays.
+    if (!(await this.store.getSetting(OWN_PREFIX_SETTING))) {
+      const senders = await this.store.listInvoiceParties("sender");
+      const own = senders.find(p => nameKey(p.name) === nameKey(OWN_COMPANY.name));
+      if (own && own.prefix !== OWN_PREFIX && !senders.some(p => p.id !== own.id && p.prefix === OWN_PREFIX)) {
+        await this.store.saveInvoiceParty({ id: own.id, kind: "sender", name: own.name, address: own.address, contact: own.contact, prefix: OWN_PREFIX });
+      }
+      await this.store.setSetting(OWN_PREFIX_SETTING, "1");
     }
     this.seeded = true;
   }
@@ -401,19 +413,19 @@ export class InvoiceService {
    * is billed to the Bill To selected on the page. Wallets are matched by address (or by label when exactly
    * one wallet has it); a new address is saved as a wallet.
    */
-  async parseSales(fileName: string, base64: string, fill: SalesFill & { clientId?: number | null }) {
+  async parseSales(fileName: string, base64: string, fill: SalesFill & { clientId?: number | null; senderId?: number | null }) {
     const data = Buffer.from(base64, "base64");
     if (!data.length) throw new InvoiceError("The file is empty");
     const clients = await this.store.listInvoiceParties("client");
     const linked = await this.links("client", clients);
-    const issuers = await this.links("co-sales", await this.store.listInvoiceParties("sender"));
+    const senders = await this.store.listInvoiceParties("sender");
+    const issuers = await this.links("co-sales", senders);
     const keyOf = (w: string) => String(linked.get(walletKey(w))?.id ?? "");
     const sameName = (a: InvoiceParty | undefined, b: InvoiceParty | undefined) => !!a && !!b && a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
     let selfIssued = 0;
     const lineFill = await this.lineFiller("client");
     const { rows, warnings } = await this.sheet(async () => rowsToSales(await readTable(fileName, data), fill, fill.combine ?? false, keyOf));
     const ids = rows.map(r => (r.key ? Number(r.key) : null));
-    const numbers = numberRows(ids, partyPrefix(clients, fill.clientId ?? null), await this.counters("from"), fill.firstNumber.trim() || "INV-0001", true);
     const wallets = await this.store.listInvoiceWallets();
     let addedWallets = 0;
     const out: FromRow[] = [];
@@ -444,13 +456,17 @@ export class InvoiceService {
       const one = lineFill.first([walletAddress ?? r.wallet, r.wallet], r.fromFile ? r.description : undefined);
       const descFrom: LineSource = one.from;
       out.push({
-        number: numbers[i], date: r.date, description: one.description, descFrom, amount: r.amount, walletId, clientId: ids[i], linkedTo: ids[i],
+        number: "", date: r.date, description: one.description, descFrom, amount: r.amount, walletId, clientId: ids[i], linkedTo: ids[i],
         senderId, senderLinked: senderId,
         ...(r.lines ? { lines: r.lines.map((l, j) => (j === 0
           ? { description: one.description, amount: l.amount, wallet: l.wallet, from: descFrom }
           : { amount: l.amount, wallet: l.wallet, ...lineFill(l.wallet, l.description) })) } : {}),
       });
     }
+    // Invoice numbers carry the shortcut of the Our Company issuing them (the row's, else the one chosen on the page).
+    const pageSender = fill.senderId ?? senders.find(p => nameKey(p.name) === nameKey(OWN_COMPANY.name))?.id ?? senders[0]?.id ?? null;
+    const numbers = numberRows(out.map(o => o.senderId ?? null), partyPrefix(senders, pageSender), await this.counters("from"), fill.firstNumber.trim() || "INV-0001", true);
+    out.forEach((o, k) => { o.number = numbers[k]; });
     if (selfIssued) warnings.push(`${selfIssued} row${selfIssued === 1 ? "" : "s"}: the wallet is linked to the same company under Our Company and Bill To — Our Company is the one chosen on the page (a company does not invoice itself)`);
     if (addedWallets) warnings.unshift(`Saved ${addedWallets} new payment wallet${addedWallets === 1 ? "" : "s"} from the sheet.`);
     return { rows: out, remembered: out.filter(r => r.linkedTo).length, rememberedIssuer: out.filter(r => r.senderLinked).length, warnings };
@@ -598,7 +614,7 @@ export class InvoiceService {
       const rememberedFirst = r.descEdited && firstWallet ? [{ wallet: firstWallet, text: texts[0] }] : [];
       return { ...r, client, sender, description: texts[0], amount, lines, remembered, rememberedFirst, wallet: wallet ?? null };
     });
-    await this.checkIssued("from", prepared.map(r => ({ number: r.number, party: r.client })));
+    await this.checkIssued("from", prepared.map(r => ({ number: r.number, party: r.sender })));
     const batchId = this.batchId();
     const out: InvoiceHistoryRow[] = [];
     for (const r of prepared) {

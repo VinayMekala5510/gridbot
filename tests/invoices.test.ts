@@ -343,7 +343,7 @@ test("VENDOR: wallets remember their vendor and each shortcut sequence continues
   assert.deepEqual(back.days.map(d => [d.number, d.vendorId]), [["IDMG-004", newIds[0].id], ["ABC-003", newIds[1].id]]);
 });
 
-test("SALES: wallets remember their client and per-client invoice sequences", async () => {
+test("SALES: wallets remember their client; numbers follow Our Company (SFHK), whatever the Bill To", async () => {
   const inv = new InvoiceService(oneClientStore());
   const setup = await inv.setup();
   await inv.importParties("client", "c.csv", b64("Company Name,Address,Shortcut\n7searchppc,,7SP\nBeta Ads,1 Lane,BETA\n"));
@@ -351,12 +351,12 @@ test("SALES: wallets remember their client and per-client invoice sequences", as
   assert.equal(seven.address, "29079 Whitegate Highland, CA 92346");
   const sheet = "Date,Amount,Wallet Address\n01-12-2026,100,WA\n01-12-2026,50,WA\n02-12-2026,70,WA\n";
   const first = await inv.parseSales("s.csv", b64(sheet), { ...fill, combine: true, clientId: beta.id });
-  const b1 = spreadNumber("BETA", null), b2 = spreadNumber("BETA", b1), b3 = spreadNumber("BETA", b2);
-  assert.deepEqual(first.rows.map(r => [r.number, r.amount, r.clientId]), [[`BETA-${b1}`, "150", null], [`BETA-${b2}`, "70", null]]);
+  const b1 = spreadNumber("SFHK", null), b2 = spreadNumber("SFHK", b1), b3 = spreadNumber("SFHK", b2), b4 = spreadNumber("SFHK", b3);
+  assert.deepEqual(first.rows.map(r => [r.number, r.amount, r.clientId]), [[`SFHK-${b1}`, "150", null], [`SFHK-${b2}`, "70", null]]);
   await inv.generateFrom({ senderId: setup.parties.sender[0].id, clientId: beta.id, rows: pickRows(first.rows) });
-  // Later, with another Bill To selected: WA is still Beta Ads and continues after its last number.
+  // Later, with another Bill To selected: WA is still Beta Ads; numbers continue the SFHK sequence for both clients.
   const later = await inv.parseSales("s.csv", b64("Date,Amount,Wallet Address\n05-01-2027,10,WA\n05-01-2027,20,WB\n"), { ...fill, combine: true, clientId: seven.id });
-  assert.deepEqual(later.rows.map(r => [r.number, r.amount, r.clientId]), [[`BETA-${b3}`, "10", beta.id], [`7SP-${spreadNumber("7SP", null)}`, "20", null]]);
+  assert.deepEqual(later.rows.map(r => [r.number, r.amount, r.clientId]), [[`SFHK-${b3}`, "10", beta.id], [`SFHK-${b4}`, "20", null]]);
   assert.equal(later.remembered, 1);
 });
 
@@ -466,7 +466,7 @@ test("descriptions list and line rule: line 1 Advertising Services, lines 2+ pic
   assert.equal(sales.rows[1].lines, undefined);
   const req = { senderId: setup.parties.sender[0].id, clientId: setup.parties.client[0].id };
   const blank = sales.rows.map(r => (r.lines ? { ...r, lines: r.lines.map((l, k) => (k ? { ...l, description: "" } : l)) } : r));
-  await assert.rejects(inv.generateFrom({ ...req, rows: blank }), /INV-0001: choose a description for line 2/u);
+  await assert.rejects(inv.generateFrom({ ...req, rows: blank }), /SFHK-\d+: choose a description for line 2/u);
   const gen = await inv.generateFrom({ ...req, rows: pickRows(sales.rows) });
   assert.deepEqual(gen.invoices.map(i => [i.total, i.description]), [["175", "Hosting Services"], ["70", "Hosting Services"]]);
   const sx = await docText((await inv.file(gen.invoices[0].id))!.docx);
@@ -541,7 +541,7 @@ test("one document per wallet per date; a wallet's lines 2+ fill from the file, 
   const fill = { firstNumber: "INV-0001", startDate: "", step: "day" as const, description: "", combine: true };
   const s1 = await inv.parseSales("s.csv", b64(sheet), fill);
   assert.deepEqual(s1.rows.map(r => [r.number, r.date, r.lines?.[0].wallet ?? "", r.amount, r.lines?.length ?? 1]),
-    [["INV-0001", "2024-11-22", "0xFB25", "125", 2], ["INV-0002", "2024-11-22", "", "40", 1], ["INV-0003", "2024-11-23", "", "70", 1]]);
+    [[`SFHK-${spreadNumber("SFHK", null)}`, "2024-11-22", "0xFB25", "125", 2], [`SFHK-${spreadNumber("SFHK", spreadNumber("SFHK", null))}`, "2024-11-22", "", "40", 1], [s1.rows[2].number, "2024-11-23", "", "70", 1]]);
   assert.deepEqual(s1.rows[0].lines!.map(l => [l.description, l.from]), [["Content Writing", "list"], ["Content Writing", "default"]]);
   assert.deepEqual(s1.warnings.filter(w => w.includes("different wallets")), []);
   await inv.generateFrom({ ...req, rows: s1.rows.map(r => (r.lines ? { ...r, lines: r.lines.map((l, j) => (j ? { ...l, description: "Media Buying" } : l)) } : r)) });
@@ -1008,8 +1008,9 @@ test("Bill To list: Wallet Address column links each wallet to its client; payme
   assert.deepEqual(s.rows.map(x => [x.amount, x.clientId, x.linkedTo]), [
     ["10", one.id, one.id], ["20", one.id, one.id], ["30", two.id, two.id], ["40", null, null], ["50", null, null],
   ]);
-  const c1 = spreadNumber("CONE", null);
-  assert.deepEqual(s.rows.slice(0, 3).map(x => x.number), [`CONE-${c1}`, `CONE-${spreadNumber("CONE", c1)}`, `CTWO-${spreadNumber("CTWO", null)}`]);
+  // Numbers carry Our Company's shortcut (STRING FINTECH HK LTD. = SFHK), not the clients'.
+  const c1 = spreadNumber("SFHK", null), c2 = spreadNumber("SFHK", c1);
+  assert.deepEqual(s.rows.slice(0, 3).map(x => x.number), [`SFHK-${c1}`, `SFHK-${c2}`, `SFHK-${spreadNumber("SFHK", c2)}`]);
 
   // Generate: invoices go to the linked clients (rows without one use the Bill To chosen on the page).
   const gen = await inv.generateFrom({ senderId: main.id, clientId: defaultClient.id, rows: s.rows });
@@ -1054,7 +1055,7 @@ test("sales invoice numbers: shortcut prefix + non-sequential numbers that never
   const all: number[] = [];
   for (let round = 0; round < 3; round++) {
     const s = await inv.parseSales("s.csv", b64("Date,Amount\n01-12-2026,10\n02-12-2026,20\n03-12-2026,30\n"), { ...fill, combine: false, clientId: wbgp.id });
-    const nums = s.rows.map(r => Number(/^WBGP-(\d+)$/u.exec(r.number)![1]));
+    const nums = s.rows.map(r => Number(/^SFHK-(\d+)$/u.exec(r.number)![1]));
     assert.ok(nums.every((n, i) => i === 0 || n > nums[i - 1] + 7), nums.join(","));
     if (all.length) assert.ok(nums[0] > all[all.length - 1], `${nums[0]} after ${all[all.length - 1]}`);
     all.push(...nums);
@@ -1065,13 +1066,13 @@ test("sales invoice numbers: shortcut prefix + non-sequential numbers that never
 
   // A number typed by hand that was already used is refused, naming the next free one.
   const again = await inv.parseSales("s.csv", b64("Date,Amount\n04-12-2026,5\n"), { ...fill, combine: false, clientId: wbgp.id });
-  const used = `WBGP-${all[0]}`;
+  const used = `SFHK-${all[0]}`;
   await assert.rejects(inv.generateFrom({ senderId: sender, clientId: wbgp.id, rows: pickRows(again.rows).map(r => ({ ...r, number: used })) }),
-    new RegExp(`${used} was already issued — the next free number for Web Group is ${again.rows[0].number}`, "u"));
+    new RegExp(`${used} was already issued — the next free number for STRING FINTECH HK LTD\\. is ${again.rows[0].number}`, "u"));
   // A deleted (round 2) number is refused too.
-  await assert.rejects(inv.generateFrom({ senderId: sender, clientId: wbgp.id, rows: pickRows(again.rows).map(r => ({ ...r, number: `WBGP-${all[4]}` })) }), /already issued/u);
+  await assert.rejects(inv.generateFrom({ senderId: sender, clientId: wbgp.id, rows: pickRows(again.rows).map(r => ({ ...r, number: `SFHK-${all[4]}` })) }), /already issued/u);
   // An unused number typed by hand is accepted.
-  const free = `WBGP-${all[all.length - 1] + 1000}`;
+  const free = `SFHK-${all[all.length - 1] + 1000}`;
   const ok = await inv.generateFrom({ senderId: sender, clientId: wbgp.id, rows: pickRows(again.rows).map(r => ({ ...r, number: free })) });
   assert.equal(ok.invoices[0].number, free);
 });
@@ -1112,8 +1113,7 @@ test("Bill To wallets: user's flow — overwrite old links, same company on two 
     ["26-12-04 10:00:00", "USDT", "400", "399", "TUnknownWallet000000000000000000000", "Completed"],
   ], [20, 8, 8, 8, 50, 10], [2, 3])).toString("base64"), { ...fill, firstNumber: "", combine: false, clientId: defaultClient.id });
   assert.deepEqual(pay.rows.map(x => x.clientId), [finpr[0].id, finpr[0].id, web.id, null]);
-  assert.match(pay.rows[0].number, /^FNPR-\d{3}$/u);
-  assert.match(pay.rows[2].number, /^WBGP-\d{3}$/u);
+  assert.ok(pay.rows.every(x => /^SFHK-\d{3,}$/u.test(x.number)), pay.rows.map(x => x.number).join(","));
 
   // Generated invoices: Our Company STRING FINTECH, Bill To the linked clients.
   const gen = await inv.generateFrom({ senderId: sf.id, clientId: defaultClient.id, rows: pickRows(pay.rows) });
@@ -1163,7 +1163,7 @@ test("same list uploaded under Our Company and Bill To: Bill To fills in, a comp
   assert.deepEqual(s.rows.map(r => r.clientId), [id("Webby Group"), id("Chainwire"), id("FINPR Agency")]);
   assert.deepEqual(s.rows.map(r => r.senderId), [null, null, null]);
   assert.ok(s.warnings.some(w => /3 rows: the wallet is linked to the same company under Our Company and Bill To/u.test(w)), s.warnings.join("|"));
-  assert.match(s.rows[0].number, /^WBGP-\d{3}$/u);
+  assert.match(s.rows[0].number, /^SFHK-\d{3}$/u);
 
   const gen = await inv.generateFrom({ senderId: sf.id, clientId: setup.parties.client[0].id, rows: pickRows(s.rows) });
   assert.deepEqual(gen.invoices.map(i => [i.billTo]), [["Webby Group"], ["Chainwire"], ["FINPR Agency"]]);
@@ -1233,4 +1233,45 @@ test("line 1 rotation ignores the page's own first-row text sent with the upload
   const s = await inv.parseSales("p.csv", b64("Date,Amount,Wallet Address\n01-12-2026,1,WA\n02-12-2026,2,WA\n03-12-2026,3,WA\n"),
     { ...fill, firstNumber: "", description: "Banner Ads", combine: true });
   assert.deepEqual(s.rows.map(r => r.description), ["Banner Ads", "PR Article", "Banner Ads"]);
+});
+
+test("SALES invoice numbers use the Our Company (FROM) shortcut; STRING FINTECH HK LTD. gets SFHK", async () => {
+  const inv = new InvoiceService(oneClientStore());
+  const setup = await inv.setup();
+  const sf = setup.parties.sender.find(p => /STRING FINTECH/u.test(p.name))!;
+  assert.equal(sf.prefix, "SFHK");
+  // The Bill To copy of STRING FINTECH is not touched.
+  assert.ok(setup.parties.client.filter(p => /STRING FINTECH/u.test(p.name)).every(p => p.prefix !== "SFHK"));
+  await inv.importParties("sender", "s.csv", b64("Company Name,Address,Shortcut\nWebby Group,1 Lane,WBGP\n"));
+  await inv.importParties("client", "c.csv", b64("Company Name,Address,Shortcut,Wallet Address\nChainwire,London,CHNW,WCH\nLuna PR,KL,LNPR,WLU\n"));
+  const webby = (await inv.setup()).parties.sender.find(p => p.prefix === "WBGP")!;
+  const sheet = "Date,Amount,Wallet Address\n01-12-2026,1,WCH\n02-12-2026,2,WLU\n03-12-2026,3,WNEW\n";
+  // FROM = STRING FINTECH: every number SFHK-…, whatever the Bill To.
+  const a = await inv.parseSales("p.csv", b64(sheet), { ...fill, firstNumber: "", combine: true, senderId: sf.id });
+  const s1 = spreadNumber("SFHK", null), s2 = spreadNumber("SFHK", s1), s3 = spreadNumber("SFHK", s2);
+  assert.deepEqual(a.rows.map(r => r.number), [`SFHK-${s1}`, `SFHK-${s2}`, `SFHK-${s3}`]);
+  // FROM = Webby Group: WBGP-….
+  const b = await inv.parseSales("p.csv", b64(sheet), { ...fill, firstNumber: "", combine: true, senderId: webby.id });
+  assert.ok(b.rows.every(r => /^WBGP-\d{3}$/u.test(r.number)), b.rows.map(r => r.number).join(","));
+  // Generated with STRING FINTECH: the SFHK sequence continues next time; the check names the Our Company.
+  await inv.generateFrom({ senderId: sf.id, clientId: setup.parties.client[0].id, rows: pickRows(a.rows) });
+  const c = await inv.parseSales("p.csv", b64(sheet), { ...fill, firstNumber: "", combine: true, senderId: sf.id });
+  assert.equal(c.rows[0].number, `SFHK-${spreadNumber("SFHK", s3)}`);
+  await assert.rejects(inv.generateFrom({ senderId: sf.id, clientId: setup.parties.client[0].id, rows: pickRows(c.rows).map((r, k) => (k ? r : { ...r, number: `SFHK-${s1}` })) }),
+    new RegExp(`SFHK-${s1} was already issued — the next free number for STRING FINTECH HK LTD\\. is ${c.rows[0].number}`, "u"));
+});
+
+test("SFHK is given to STRING FINTECH HK LTD. once, unless another Our Company already has it", async () => {
+  // An existing install: STRING FINTECH without a shortcut.
+  const store = new MemoryStore();
+  const own = await store.saveInvoiceParty({ kind: "sender", name: "STRING FINTECH HK LTD.", address: "HK", contact: "", logo: null });
+  assert.equal((await new InvoiceService(store).setup()).parties.sender.find(p => p.id === own.id)!.prefix, "SFHK");
+  // A shortcut changed later stays.
+  await store.saveInvoiceParty({ ...own, prefix: "STR" });
+  assert.equal((await new InvoiceService(store).setup()).parties.sender.find(p => p.id === own.id)!.prefix, "STR");
+  // SFHK already used by another Our Company: not taken.
+  const other = new MemoryStore();
+  await other.saveInvoiceParty({ kind: "sender", name: "Some Co", address: "", contact: "", logo: null, prefix: "SFHK" });
+  const own2 = await other.saveInvoiceParty({ kind: "sender", name: "STRING FINTECH HK LTD.", address: "HK", contact: "", logo: null });
+  assert.equal((await new InvoiceService(other).setup()).parties.sender.find(p => p.id === own2.id)!.prefix, "");
 });
