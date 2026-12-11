@@ -204,9 +204,9 @@ export function fillBlankLines<L extends { description?: string; from?: LineSour
   });
 }
 
-/** A saved Wallet Address → description (for lines 2+), per mode. */
+/** A saved Wallet Address → description, per mode: lines 2+ ("client" / "vendor"), or a SALES line 1 picked by hand ("client-1"). */
 export interface WalletDescription {
-  kind: "client" | "vendor";
+  kind: "client" | "vendor" | "client-1";
   wallet: string;
   text: string;
 }
@@ -230,6 +230,10 @@ export interface FromRow {
   senderId?: number | null;
   /** Our Company this row's wallet was remembered with before the upload (null = none). Display only. */
   senderLinked?: number | null;
+  /** Where line 1's description came from on upload (default = "Advertising Services", the list being empty). */
+  descFrom?: LineSource;
+  /** Line 1 was changed by hand: remembered for the wallet on Generate. */
+  descEdited?: boolean;
 }
 
 /** One payment of a TO-mode day. */

@@ -2,7 +2,7 @@ import Decimal from "decimal.js";
 import mysql, { type Pool, type RowDataPacket, type ResultSetHeader } from "mysql2/promise";
 import type { BotConfig, BotStatus, OrderStatus, RecoveryLot } from "../../shared/types";
 import { isDocLayout } from "../../shared/invoices";
-import type { DocLayout, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, WalletLink } from "../../shared/invoices";
+import type { DocLayout, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, WalletDescription, WalletLink } from "../../shared/invoices";
 import type {
   AccountRecord, AlertRecord, BasketPatch, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
   OrderPatch, OrderRecord, RoundtripRecord, Store,
@@ -668,11 +668,11 @@ export class MysqlStore implements Store {
       "INSERT INTO invoice_wallet_links (kind, wallet, party_id, party_name, updated_at) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE party_id = VALUES(party_id), party_name = VALUES(party_name), updated_at = VALUES(updated_at)",
       [l.kind, l.wallet, l.partyId, l.partyName, new Date()]);
   }
-  async listWalletDescriptions(kind: "client" | "vendor") {
+  async listWalletDescriptions(kind: WalletDescription["kind"]) {
     const [rows] = await this.pool.execute<Row[]>("SELECT kind, wallet, text FROM invoice_wallet_descriptions WHERE kind = ?", [kind]);
-    return rows.map(r => ({ kind: r.kind as "client" | "vendor", wallet: String(r.wallet), text: String(r.text) }));
+    return rows.map(r => ({ kind: r.kind as WalletDescription["kind"], wallet: String(r.wallet), text: String(r.text) }));
   }
-  async saveWalletDescription(d: { kind: "client" | "vendor"; wallet: string; text: string }) {
+  async saveWalletDescription(d: WalletDescription) {
     await this.pool.execute(
       "INSERT INTO invoice_wallet_descriptions (kind, wallet, text, updated_at) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE text = VALUES(text), updated_at = VALUES(updated_at)",
       [d.kind, d.wallet, d.text, new Date()]);

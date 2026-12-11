@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import Decimal from "decimal.js";
 import JSZip from "jszip";
-import { cleanPrefix, descriptionRotor, isDocLayout, isIsoDate, lineDescriptions, nextCounters, numberRows, prefixNumber, spreadNumber, walletKey } from "../../shared/invoices";
+import { cleanPrefix, DEFAULT_DESCRIPTION, descriptionRotor, isDocLayout, isIsoDate, lineDescriptions, nextCounters, numberRows, prefixNumber, spreadNumber, walletKey } from "../../shared/invoices";
 import type { DayPayment, DocLayout, DayRecord, FromRow, LineSource, WalletDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, UploadedDescriptions, UploadedList, WalletLink } from "../../shared/invoices";
 import type { Store } from "../store/types";
 import { dayRecordDocx, fromInvoiceDocx, readLogo } from "./docx";
@@ -264,18 +264,29 @@ export class InvoiceService {
    * Description of an uploaded line 2+: the file's Description cell, else the wallet's remembered description,
    * else the lines 2+ default, else the saved Descriptions list in turn, else "" (the user picks it).
    */
-  private async lineFiller(kind: WalletDescription["kind"]) {
+  private async lineFiller(kind: "client" | "vendor") {
     const memory = new Map((await this.store.listWalletDescriptions(kind)).map(d => [d.wallet, d.text]));
+    const firstMemory = kind === "client" ? new Map((await this.store.listWalletDescriptions("client-1")).map(d => [d.wallet, d.text])) : new Map<string, string>();
     const fallback = await this.lineDefault();
     const next = descriptionRotor((await this.store.listInvoiceDescriptions()).map(d => d.text));
-    return (wallet: string, fileText: string | undefined): { description: string; from?: LineSource } => {
+    /**
+     * Line 1 of an uploaded invoice: the file's Description, else the one picked by hand for this wallet before,
+     * else the saved Descriptions list in turn (one turn shared with lines 2+), else "Advertising Services".
+     */
+    const first = (wallets: string[], fileText: string | undefined): { description: string; from: LineSource } => {
+      if (fileText?.trim()) return { description: fileText.trim(), from: "file" };
+      for (const w of wallets) { const kept = firstMemory.get(w.trim()); if (kept) return { description: kept, from: "wallet" }; }
+      const listed = next();
+      return listed ? { description: listed, from: "list" } : { description: DEFAULT_DESCRIPTION, from: "default" };
+    };
+    return Object.assign((wallet: string, fileText: string | undefined): { description: string; from?: LineSource } => {
       if (fileText?.trim()) return { description: fileText.trim(), from: "file" };
       const kept = memory.get(wallet.trim());
       if (kept) return { description: kept, from: "wallet" };
       if (fallback) return { description: fallback, from: "default" };
       const listed = next();
       return listed ? { description: listed, from: "list" } : { description: "" };
-    };
+    }, { first });
   }
 
   /** Saves the description of each wallet on lines 2+ (the last one wins when a wallet appears twice). */
@@ -428,11 +439,15 @@ export class InvoiceService {
         const from = [...issuers.values()].find(p => p.id === senderId);
         if (sameName(from, clients.find(c => c.id === ids[i]))) { senderId = null; selfIssued++; }
       }
+      // Line 1: the file's Description, a hand pick remembered for the wallet, the saved list in turn, else the default.
+      // (The page sends its first row's text along; that is not a choice for every row.)
+      const one = lineFill.first([walletAddress ?? r.wallet, r.wallet], r.fromFile ? r.description : undefined);
+      const descFrom: LineSource = one.from;
       out.push({
-        number: numbers[i], date: r.date, description: r.description, amount: r.amount, walletId, clientId: ids[i], linkedTo: ids[i],
+        number: numbers[i], date: r.date, description: one.description, descFrom, amount: r.amount, walletId, clientId: ids[i], linkedTo: ids[i],
         senderId, senderLinked: senderId,
         ...(r.lines ? { lines: r.lines.map((l, j) => (j === 0
-          ? { description: r.description, amount: l.amount, wallet: l.wallet, ...(l.description?.trim() ? { from: "file" as const } : {}) }
+          ? { description: one.description, amount: l.amount, wallet: l.wallet, from: descFrom }
           : { amount: l.amount, wallet: l.wallet, ...lineFill(l.wallet, l.description) })) } : {}),
       });
     }
@@ -578,7 +593,10 @@ export class InvoiceService {
       const sender = r.senderId ? senders.get(r.senderId) : defaultSender;
       if (!sender) throw new InvoiceError(`${n}: the selected Our Company no longer exists`);
       const remembered = multi ? r.lines!.slice(1).map((l, j) => ({ wallet: l.wallet, text: texts[j + 1] })) : [];
-      return { ...r, client, sender, description: texts[0], amount, lines, remembered, wallet: wallet ?? null };
+      // Line 1 changed by hand: kept for this wallet (list / default texts are not, so a wallet's invoices keep varying).
+      const firstWallet = (multi ? r.lines![0].wallet : undefined) ?? wallet?.address;
+      const rememberedFirst = r.descEdited && firstWallet ? [{ wallet: firstWallet, text: texts[0] }] : [];
+      return { ...r, client, sender, description: texts[0], amount, lines, remembered, rememberedFirst, wallet: wallet ?? null };
     });
     await this.checkIssued("from", prepared.map(r => ({ number: r.number, party: r.client })));
     const batchId = this.batchId();
@@ -592,6 +610,7 @@ export class InvoiceService {
     }
     await this.remember("client", prepared.filter(r => r.wallet).map(r => ({ wallet: r.wallet!.address, party: r.client })));
     await this.rememberDescriptions("client", prepared.flatMap(r => r.remembered));
+    await this.rememberDescriptions("client-1", prepared.flatMap(r => r.rememberedFirst));
     await this.remember("co-sales", prepared.flatMap((r, i) => [r.wallet?.address, ...(rows[i].lines ?? []).map(l => l.wallet)]
       .filter((w): w is string => !!w?.trim()).map(wallet => ({ wallet, party: r.sender }))));
     return { batchId, invoices: out };

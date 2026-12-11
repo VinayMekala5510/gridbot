@@ -460,17 +460,17 @@ test("descriptions list and line rule: line 1 Advertising Services, lines 2+ pic
   const xml = await docText((await inv.file(out.invoices[0].id))!.docx);
   assert.ok(["Advertising Services", "Hosting Services", "SEO Services", "175.00"].every(t => xml.includes(t)));
 
-  // SALES (one invoice per day): the 3 payments become 3 lines on one invoice; lines 2+ from the saved list.
+  // SALES (one invoice per day): the 3 payments become 3 lines on one invoice; every line from the saved list (only Hosting Services is left).
   const sales = await inv.parseSales("s.csv", b64(sheet), { firstNumber: "INV-0001", startDate: "", step: "day", description: "", combine: true });
-  assert.deepEqual(sales.rows[0].lines!.map(l => [l.description, l.amount]), [["Advertising Services", "100"], ["Hosting Services", "50"], ["Hosting Services", "25"]]);
+  assert.deepEqual(sales.rows[0].lines!.map(l => [l.description, l.amount]), [["Hosting Services", "100"], ["Hosting Services", "50"], ["Hosting Services", "25"]]);
   assert.equal(sales.rows[1].lines, undefined);
   const req = { senderId: setup.parties.sender[0].id, clientId: setup.parties.client[0].id };
   const blank = sales.rows.map(r => (r.lines ? { ...r, lines: r.lines.map((l, k) => (k ? { ...l, description: "" } : l)) } : r));
   await assert.rejects(inv.generateFrom({ ...req, rows: blank }), /INV-0001: choose a description for line 2/u);
   const gen = await inv.generateFrom({ ...req, rows: pickRows(sales.rows) });
-  assert.deepEqual(gen.invoices.map(i => [i.total, i.description]), [["175", "Advertising Services"], ["70", "Advertising Services"]]);
+  assert.deepEqual(gen.invoices.map(i => [i.total, i.description]), [["175", "Hosting Services"], ["70", "Hosting Services"]]);
   const sx = await docText((await inv.file(gen.invoices[0].id))!.docx);
-  assert.ok(["Advertising Services", "Hosting Services", "100", "50", "Total", "$175"].every(t => sx.includes(t)));
+  assert.ok(["Hosting Services", "100", "50", "Total", "$175"].every(t => sx.includes(t)));
   // A single-line invoice with a blank description gets Advertising Services.
   const one = await inv.generateFrom({ ...req, rows: [{ number: "X-1", date: "2026-12-05", description: " ", amount: "9", walletId: null }] });
   assert.equal(one.invoices[0].description, "Advertising Services");
@@ -487,7 +487,8 @@ test("lines 2+ default: filled on upload in both modes, must be a saved descript
   const parsed = await inv.parseUpload("p.csv", b64(sheet), "PV-0001", "Advertising Services", null);
   assert.deepEqual(parsed.days[0].payments.map(p => p.description), [undefined, "SEO Services", "SEO Services"]);
   const sales = await inv.parseSales("s.csv", b64(sheet), { firstNumber: "INV-0001", startDate: "", step: "day", description: "", combine: true });
-  assert.deepEqual(sales.rows[0].lines!.map(l => l.description), ["Advertising Services", "SEO Services", "SEO Services"]);
+  // Line 1 takes the list in turn; lines 2+ take the lines 2+ default.
+  assert.deepEqual(sales.rows[0].lines!.map(l => l.description), ["Hosting Services", "SEO Services", "SEO Services"]);
   // Ready to generate without picking anything.
   const setup = await inv.setup();
   const gen = await inv.generateFrom({ senderId: setup.parties.sender[0].id, clientId: setup.parties.client[0].id, rows: sales.rows });
@@ -541,13 +542,13 @@ test("one document per wallet per date; a wallet's lines 2+ fill from the file, 
   const s1 = await inv.parseSales("s.csv", b64(sheet), fill);
   assert.deepEqual(s1.rows.map(r => [r.number, r.date, r.lines?.[0].wallet ?? "", r.amount, r.lines?.length ?? 1]),
     [["INV-0001", "2024-11-22", "0xFB25", "125", 2], ["INV-0002", "2024-11-22", "", "40", 1], ["INV-0003", "2024-11-23", "", "70", 1]]);
-  assert.deepEqual(s1.rows[0].lines!.map(l => [l.description, l.from]), [["Advertising Services", undefined], ["Content Writing", "default"]]);
+  assert.deepEqual(s1.rows[0].lines!.map(l => [l.description, l.from]), [["Content Writing", "list"], ["Content Writing", "default"]]);
   assert.deepEqual(s1.warnings.filter(w => w.includes("different wallets")), []);
   await inv.generateFrom({ ...req, rows: s1.rows.map(r => (r.lines ? { ...r, lines: r.lines.map((l, j) => (j ? { ...l, description: "Media Buying" } : l)) } : r)) });
   const s2 = await inv.parseSales("s.csv", b64(sheet.replace(/2024-11-2/gu, "2024-12-0")), fill);
-  assert.deepEqual(s2.rows[0].lines!.map(l => [l.description, l.from]), [["Advertising Services", undefined], ["Media Buying", "wallet"]]);
+  assert.deepEqual(s2.rows[0].lines!.map(l => [l.description, l.from]), [["Content Writing", "list"], ["Media Buying", "wallet"]]);
   const s3 = await inv.parseSales("s.csv", b64(withCol), { ...fill, combine: false });
-  assert.deepEqual(s3.rows.map(r => r.description), ["Consulting", "Design Work", "Advertising Services"]);
+  assert.deepEqual(s3.rows.map(r => r.description), ["Consulting", "Design Work", "Content Writing"]);
 });
 
 test("document layouts: Classic + Model 01–50, all different, chosen per Our Company profile", async () => {
@@ -1185,12 +1186,51 @@ test("blank lines 2+ take the saved Descriptions list in turn; filled ones are k
   await inv.importDescriptions("d.csv", b64("Description\nBanner Ads\nPR Article\n"));
   const after = await inv.parseSales("p.csv", b64(sheet), { ...fill, combine: true });
   assert.deepEqual(after.rows.flatMap(r => (r.lines ?? []).slice(1).map(l => [l.description, l.from])),
-    [["Banner Ads", "list"], ["PR Article", "list"], ["Banner Ads", "list"]]);
-  // Line 1 keeps the invoice's own description; nothing invented.
-  assert.deepEqual(after.rows.map(r => r.description), ["Advertising Services", "Advertising Services"]);
+    [["PR Article", "list"], ["Banner Ads", "list"], ["Banner Ads", "list"]]);
+  // Line 1 takes the list too (one turn shared with lines 2+, in table order); nothing invented.
+  assert.deepEqual(after.rows.map(r => [r.description, r.descFrom]), [["Banner Ads", "list"], ["PR Article", "list"]]);
   const listed = new Set(["Banner Ads", "PR Article"]);
   assert.ok(after.rows.every(r => (r.lines ?? []).slice(1).every(l => listed.has(l.description))));
   // A remembered wallet description still wins over the list.
   const s = await inv.parseSales("p.csv", b64("Date,Amount,Wallet Address,Description\n03-12-2026,1,WC,\n03-12-2026,2,WC,Video Ads\n"), { ...fill, combine: true });
   assert.deepEqual(s.rows[0].lines!.slice(1).map(l => [l.description, l.from]), [["Video Ads", "file"]]);
+});
+
+test("line 1 of single-line invoices: the saved list in turn, Advertising Services only when the list is empty; hand picks remembered", async () => {
+  const inv = new InvoiceService(oneClientStore());
+  const setup = await inv.setup();
+  const req = { senderId: setup.parties.sender[0].id, clientId: setup.parties.client[0].id };
+  const sheet = "Date,Amount,Wallet Address\n01-12-2026,10,WA\n02-12-2026,20,WA\n03-12-2026,30,WB\n04-12-2026,40,WA\n05-12-2026,50,WC\n";
+  const opts = { ...fill, firstNumber: "", description: "Advertising Services", combine: true };
+  // Empty list: Advertising Services, marked default.
+  const empty = await inv.parseSales("p.csv", b64(sheet), opts);
+  assert.deepEqual(empty.rows.map(r => [r.description, r.descFrom]), Array(5).fill(["Advertising Services", "default"]));
+  // With a list: each invoice takes the next one, starting over after the last.
+  await inv.importDescriptions("d.csv", b64("Description\nBanner Ads\nPR Article\nSocial Media Posts\n"));
+  const s = await inv.parseSales("p.csv", b64(sheet), opts);
+  assert.deepEqual(s.rows.map(r => r.description), ["Banner Ads", "PR Article", "Social Media Posts", "Banner Ads", "PR Article"]);
+  assert.ok(s.rows.every(r => r.descFrom === "list"));
+  // A file Description still wins.
+  const f = await inv.parseSales("p.csv", b64("Date,Amount,Wallet Address,Description\n01-12-2026,10,WA,Video Ads\n02-12-2026,20,WA,\n"), opts);
+  assert.deepEqual(f.rows.map(r => [r.description, r.descFrom]), [["Video Ads", "file"], ["Banner Ads", "list"]]);
+
+  // Generate: list texts are not remembered per wallet (its invoices keep varying) …
+  await inv.generateFrom({ ...req, rows: pickRows(s.rows) });
+  const again = await inv.parseSales("p.csv", b64(sheet.replace(/-12-2026/gu, "-01-2027")), opts);
+  assert.ok(again.rows.every(r => r.descFrom === "list"));
+  // … but a line 1 changed by hand is: WB's next invoice gets it.
+  const edited = again.rows.map(r => (r.description === again.rows[2].description ? r : r));
+  edited[2] = { ...edited[2], description: "Influencer Campaign", descEdited: true };
+  await inv.generateFrom({ ...req, rows: pickRows(edited) });
+  const later = await inv.parseSales("p.csv", b64("Date,Amount,Wallet Address\n01-02-2027,5,WB\n02-02-2027,6,WA\n"), opts);
+  assert.deepEqual(later.rows.map(r => [r.description, r.descFrom]), [["Influencer Campaign", "wallet"], ["Banner Ads", "list"]]);
+});
+
+test("line 1 rotation ignores the page's own first-row text sent with the upload", async () => {
+  const inv = new InvoiceService(oneClientStore());
+  await inv.importDescriptions("d.csv", b64("Description\nBanner Ads\nPR Article\n"));
+  // The page sends its first row's current description (here a list text) as fill.description.
+  const s = await inv.parseSales("p.csv", b64("Date,Amount,Wallet Address\n01-12-2026,1,WA\n02-12-2026,2,WA\n03-12-2026,3,WA\n"),
+    { ...fill, firstNumber: "", description: "Banner Ads", combine: true });
+  assert.deepEqual(s.rows.map(r => r.description), ["Banner Ads", "PR Article", "Banner Ads"]);
 });

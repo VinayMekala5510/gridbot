@@ -365,6 +365,8 @@ export async function readUpload(fileName: string, data: Buffer): Promise<{ rows
 /** One SALES invoice as read from the sheet (Bill To is the one selected on the page; wallet is an address, matched later). */
 export interface SalesSheetRow {
   number: string; date: string; description: string; amount: string; wallet: string; key: string;
+  /** The description is the file's own (Description column), not the page default. */
+  fromFile?: boolean;
   /** Each payment of a combined day (only when there are 2 or more). */
   lines?: { amount: string; wallet: string; description?: string }[];
 }
@@ -408,6 +410,7 @@ export function rowsToSales(rows: string[][], fill: SalesFill, combine = false, 
   return {
     rows: list.map((r, i) => ({
       number: incrementNumber(first, i), date: r.date, description: r.description?.trim() || description, amount: r.amount, wallet: r.wallet, key: r.key,
+      ...(r.description?.trim() ? { fromFile: true } : {}),
       ...("lines" in r && r.lines ? { lines: r.lines } : {}),
     })),
     warnings,

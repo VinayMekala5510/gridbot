@@ -674,6 +674,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   const setLine = (i: number, line: number, text: string) => setRows(rs => rs.map((r, j) => (j !== i ? r : {
     ...r,
     description: line === 0 ? text : r.description,
+    ...(line === 0 ? { descFrom: undefined, descEdited: true } : {}),
     lines: r.lines?.map((l, k) => (k === line ? { ...l, description: text, from: undefined } : l)),
   })));
   // Lines 2+ still without a description take the saved Descriptions list in turn — also right after a
@@ -685,9 +686,21 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
       const next = descriptionRotor(setup.descriptions.map(d => d.text));
       let changed = false;
       const out = rs.map(r => {
-        if ((r.lines?.length ?? 0) < 2 || !r.lines!.some((l, k) => k > 0 && !(l.description ?? "").trim())) return r;
-        changed = true;
-        return { ...r, lines: fillBlankLines(r.lines!, next) };
+        let row = r;
+        // Line 1 still on "Advertising Services" (the list was empty on upload, or a new row) and not changed by hand.
+        const firstIsDefault = !r.descEdited && (r.descFrom === "default" || (r.descFrom === undefined && (!r.description.trim() || r.description === DEFAULT_DESCRIPTION)));
+        if (firstIsDefault) {
+          const text = next();
+          if (text) {
+            row = { ...row, description: text, descFrom: "list", ...(row.lines ? { lines: row.lines.map((l, k) => (k === 0 ? { ...l, description: text, from: "list" as const } : l)) } : {}) };
+            changed = true;
+          }
+        }
+        if ((row.lines?.length ?? 0) > 1 && row.lines!.some((l, k) => k > 0 && !(l.description ?? "").trim())) {
+          row = { ...row, lines: fillBlankLines(row.lines!, next) };
+          changed = true;
+        }
+        return row;
       });
       return changed ? out : rs;
     });
@@ -794,7 +807,8 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
                   <td>
                     {multi
                       ? <span className={need ? "lines-note need" : "lines-note"}>{r.lines!.length} lines{need ? ` · ${need} to choose` : ""} ↓</span>
-                      : <input className="wide-input" list={DESCRIPTION_OPTIONS} value={r.description} onChange={e => set(i, { description: e.target.value })} maxLength={500} />}
+                      : <input className="wide-input" list={DESCRIPTION_OPTIONS} value={r.description} onChange={e => set(i, { description: e.target.value, descFrom: undefined, descEdited: true })} maxLength={500} />}
+                    {!multi && r.descFrom && r.descFrom !== "default" && <span className={`line-from ${r.descFrom}`}>{LINE_FROM[r.descFrom]}</span>}
                   </td>
                   <td>
                     {multi
