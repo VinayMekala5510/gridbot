@@ -8,7 +8,6 @@ import { BotParameters } from "./components/BotParameters";
 import { PriceAlerts } from "./components/PriceAlerts";
 import { Invoices } from "./components/Invoices";
 import { BotTile, botTag } from "./components/BotTile";
-import { Logo } from "./components/Logo";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { api, fmtPnl, pnlClass } from "./lib/client";
 
@@ -146,7 +145,13 @@ export default function Dashboard() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand"><Logo />gridbot<span className="dot">.</span></div>
+        {/* String Metaverse logo; the dark-theme copy has its tagline in light text. */}
+        <div className="brand brand-logo" aria-label="String Metaverse Ltd.">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="brand-img on-dark" src="/brand/string-metaverse-logo-dark.png" alt="String Metaverse Ltd. — A Web3.0 Enterprise" width={691} height={160} />
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="brand-img on-light" src="/brand/string-metaverse-logo.png" alt="String Metaverse Ltd. — A Web3.0 Enterprise" width={691} height={160} />
+        </div>
         <div className="topbar-right">
           {snap?.storage === "memory" && <span className="chip warn">In-memory storage</span>}
           <span className={`conn ${connected ? "on" : "off"}`}><i />{connected ? "Live" : "Reconnecting…"}</span>
