@@ -83,6 +83,10 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 :root[data-theme="light"] .brand-img.on-light { display: block; }
 :root[data-theme="light"] .brand-img.on-dark { display: none; }
 @media (max-width: 560px) { .brand-img { height: 30px; } }
+.brand-lockup { gap: 10px; }
+.brand-emblem { width: 38px; height: 38px; display: block; flex: none; }
+.brand-name { color: #ff6b00; font-size: 21px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; line-height: 1; }
+@media (max-width: 560px) { .brand-emblem { width: 30px; height: 30px; } .brand-name { font-size: 18px; } }
 .dot { color: var(--accent); }
 .topbar-right { display: flex; align-items: center; gap: 10px; }
 .conn { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }

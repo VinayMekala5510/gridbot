@@ -7,7 +7,7 @@ import { AccountSettings } from "./components/AccountSettings";
 import { BotParameters } from "./components/BotParameters";
 import { PriceAlerts } from "./components/PriceAlerts";
 import { Invoices } from "./components/Invoices";
-import { Brand } from "./components/Brand";
+import { HeaderBrand } from "./components/Brand";
 import { BotTile, botTag } from "./components/BotTile";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { api, fmtPnl, pnlClass } from "./lib/client";
@@ -146,7 +146,7 @@ export default function Dashboard() {
   return (
     <div className="app">
       <header className="topbar">
-        <Brand />
+        <HeaderBrand />
         <div className="topbar-right">
           {snap?.storage === "memory" && <span className="chip warn">In-memory storage</span>}
           <span className={`conn ${connected ? "on" : "off"}`}><i />{connected ? "Live" : "Reconnecting…"}</span>
