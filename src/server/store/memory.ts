@@ -108,6 +108,12 @@ export class MemoryStore implements Store {
   }
   walletLinks: WalletLink[] = [];
   async listWalletLinks(kind: WalletLink["kind"]) { return this.walletLinks.filter(l => l.kind === kind).map(l => ({ ...l })); }
+  async deleteWalletLinks(kinds: WalletLink["kind"][], partyIds: number[], partyNames: string[]) {
+    const names = new Set(partyNames.map(n => n.trim().toLowerCase()));
+    const before = this.walletLinks.length;
+    this.walletLinks = this.walletLinks.filter(l => !(kinds.includes(l.kind) && (partyIds.includes(l.partyId) || names.has(l.partyName.trim().toLowerCase()))));
+    return before - this.walletLinks.length;
+  }
   async saveWalletLink(link: WalletLink) {
     this.walletLinks = this.walletLinks.filter(l => !(l.kind === link.kind && l.wallet === link.wallet));
     this.walletLinks.push({ ...link });

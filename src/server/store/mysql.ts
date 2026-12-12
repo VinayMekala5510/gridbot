@@ -663,6 +663,16 @@ export class MysqlStore implements Store {
     const [rows] = await this.pool.execute<Row[]>("SELECT kind, wallet, party_id, party_name FROM invoice_wallet_links WHERE kind = ?", [kind]);
     return rows.map(r => ({ kind: r.kind as WalletLink["kind"], wallet: String(r.wallet), partyId: Number(r.party_id), partyName: String(r.party_name) }));
   }
+  async deleteWalletLinks(kinds: WalletLink["kind"][], partyIds: number[], partyNames: string[]) {
+    if (!kinds.length || (!partyIds.length && !partyNames.length)) return 0;
+    const where: string[] = [];
+    const args: (string | number)[] = [...kinds];
+    if (partyIds.length) { where.push(`party_id IN (${partyIds.map(() => "?").join(",")})`); args.push(...partyIds); }
+    if (partyNames.length) { where.push(`LOWER(TRIM(party_name)) IN (${partyNames.map(() => "?").join(",")})`); args.push(...partyNames.map(n => n.trim().toLowerCase())); }
+    const [res] = await this.pool.execute<ResultSetHeader>(
+      `DELETE FROM invoice_wallet_links WHERE kind IN (${kinds.map(() => "?").join(",")}) AND (${where.join(" OR ")})`, args);
+    return res.affectedRows;
+  }
   async saveWalletLink(l: WalletLink) {
     await this.pool.execute(
       "INSERT INTO invoice_wallet_links (kind, wallet, party_id, party_name, updated_at) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE party_id = VALUES(party_id), party_name = VALUES(party_name), updated_at = VALUES(updated_at)",

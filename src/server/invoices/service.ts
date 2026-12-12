@@ -351,8 +351,24 @@ export class InvoiceService {
   async deleteParty(id: number): Promise<void> {
     const p = await this.store.getInvoiceParty(id);
     if (!p) throw new InvoiceError("Profile not found");
-    if (p.kind !== "vendor" && (await this.store.listInvoiceParties(p.kind)).length <= 1) throw new InvoiceError("Keep at least one profile here — edit it instead");
+    const all = await this.store.listInvoiceParties(p.kind);
+    if (p.kind !== "vendor" && all.length <= 1) throw new InvoiceError("Keep at least one profile here — edit it instead");
     await this.store.deleteInvoiceParty(id);
+    await this.unlinkWallets(p.kind, [p], all.filter(x => x.id !== id));
+  }
+
+  /**
+   * Deletes the Wallet Address links of removed profiles, so a later payments file no longer fills them in:
+   * Our Company → its issuer links, Bill To → its client links. Links are also found by name (they follow a
+   * profile deleted and uploaded again), unless a kept profile has that name. Vendor links are kept: a vendor
+   * list uploaded again picks up its wallets and number sequences.
+   */
+  private async unlinkWallets(kind: InvoicePartyKind, removed: InvoiceParty[], kept: InvoiceParty[]): Promise<number> {
+    if (!removed.length || (kind !== "sender" && kind !== "client")) return 0;
+    const kinds: WalletLink["kind"][] = kind === "sender" ? ["co-sales", "co-vendor"] : ["client"];
+    const keptNames = new Set(kept.map(p => p.name.trim().toLowerCase()));
+    const names = removed.map(p => p.name).filter(n => !keptNames.has(n.trim().toLowerCase()));
+    return this.store.deleteWalletLinks(kinds, removed.map(p => p.id), names);
   }
 
   /** Removes every saved vendor (before uploading a new list). Vouchers already generated are kept. */
@@ -560,18 +576,21 @@ export class InvoiceService {
    * Removes the profiles of one uploaded list (the ids its import returned). Vendors may all go; at least one
    * Our Company / Bill To profile is always kept. Generated documents are kept.
    */
-  async removeParties(kind: InvoicePartyKind, ids: number[]): Promise<{ removed: number; kept: number }> {
+  async removeParties(kind: InvoicePartyKind, ids: number[]): Promise<{ removed: number; kept: number; unlinked: number }> {
     const all = await this.store.listInvoiceParties(kind);
-    const targets = all.filter(p => ids.includes(p.id));
+    // STRING FINTECH HK LTD. stays: the page falls back to it once a list is removed.
+    const own = (p: InvoiceParty) => kind !== "vendor" && nameKey(p.name) === nameKey(OWN_COMPANY.name);
+    const targets = all.filter(p => ids.includes(p.id) && !own(p));
     // The saved upload goes with it (a new list can then be uploaded).
     if (targets.length) await this.store.setSetting(listSetting(kind), null);
-    let removed = 0;
+    const gone: InvoiceParty[] = [];
     for (const p of targets) {
-      if (kind !== "vendor" && all.length - removed <= 1) break;
+      if (kind !== "vendor" && all.length - gone.length <= 1) break;
       await this.store.deleteInvoiceParty(p.id);
-      removed++;
+      gone.push(p);
     }
-    return { removed, kept: targets.length - removed };
+    const unlinked = await this.unlinkWallets(kind, gone, all.filter(p => !gone.includes(p)));
+    return { removed: gone.length, kept: ids.length - gone.length, unlinked };
   }
 
   /** Runs a sheet reader, turning its errors into user-facing ones. */

@@ -221,6 +221,8 @@ export interface Store {
   deleteInvoiceDescriptions(ids: number[] | null): Promise<number>;
   /** Creates or replaces the link of (kind, wallet). */
   saveWalletLink(link: WalletLink): Promise<void>;
+  /** Deletes the links of the given kinds that point at these profiles (by id, or by name). Returns how many. */
+  deleteWalletLinks(kinds: WalletLink["kind"][], partyIds: number[], partyNames: string[]): Promise<number>;
 }
 
 export interface AlertRecord {

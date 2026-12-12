@@ -1,6 +1,6 @@
 "use client";
 import { LayoutThumb } from "./LayoutThumb";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, descriptionRotor, fillBlankLines, DOC_LAYOUTS, displayDate, isIsoDate, modelPalette, money, numberRows,
 } from "@/shared/invoices";
@@ -262,9 +262,11 @@ function ModelPicker({ value, onPick, mode, senderId, disabled }: {
   );
 }
 
-function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal = false, mode = "from", saved, letterheads = {} }: {
+function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal = false, mode = "from", saved, letterheads = {}, onListChange }: {
   kind: InvoicePartyKind; parties: InvoiceParty[]; value: number | null;
   onChange: (id: number) => void; reload: () => Promise<void>; notify: Notify;
+  /** After profiles are removed (×, Clear, Remove) or a list is uploaded: the page resets and re-reads its payments file. */
+  onListChange?: (change: "removed" | "imported") => void;
   /** Dropdown + Edit only (no Add, no bulk import). */
   minimal?: boolean;
   /** Tab this picker is on (colours of the model drawing). */
@@ -336,6 +338,7 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
       await api(`/api/invoices/parties/${edit.id}`, "DELETE");
       await reload();
       setEdit(null);
+      onListChange?.("removed");
     } catch (err) {
       notify("error", (err as Error).message);
     } finally {
@@ -343,16 +346,18 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
     }
   }
 
-  /** Clear companies: removes every saved company except the selected one (at least one is needed). */
+  /** Clear companies: removes every saved company except STRING FINTECH HK LTD. (else the selected one), with their wallet links. */
   async function clearAll() {
-    const ids = parties.filter(p => p.id !== value).map(p => p.id);
+    const keep = kind === "vendor" ? null : (parties.find(p => nameKey(p.name) === DEFAULT_COMPANY) ?? current);
+    const ids = parties.filter(p => p.id !== keep?.id).map(p => p.id);
     if (!ids.length) return;
-    if (!window.confirm(`Remove ${ids.length} ${text.plural} from the ${text.title} list? ${current ? `"${current.name}" (selected) is kept. ` : ""}Past invoices are kept.`)) return;
+    if (!window.confirm(`Remove ${ids.length} ${text.plural} from the ${text.title} list, with their wallet links? ${keep ? `"${keep.name}" is kept. ` : ""}Past invoices are kept.`)) return;
     setBusy(true);
     try {
-      const r = await api<{ removed: number; kept: number }>("/api/invoices/parties/remove", "POST", { kind, ids });
+      const r = await api<{ removed: number; kept: number; unlinked: number }>("/api/invoices/parties/remove", "POST", { kind, ids });
       await reload();
-      notify("ok", `Removed ${r.removed} ${text.plural}.`);
+      onListChange?.("removed");
+      notify("ok", `Removed ${r.removed} ${text.plural}${r.unlinked ? ` and ${r.unlinked} wallet link${r.unlinked === 1 ? "" : "s"}` : ""}.`);
     } catch (err) {
       notify("error", (err as Error).message);
     } finally {
@@ -395,12 +400,13 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
   /** × on the uploaded list: removes the profiles that file saved, so a new list can replace it. */
   async function removeList() {
     if (!listFile?.ids?.length) return;
-    if (!window.confirm(`Remove the ${listFile.ids.length} ${text.plural} saved from ${listFile.name}? Past invoices are kept.`)) return;
+    if (!window.confirm(`Remove the ${listFile.ids.length} ${text.plural} saved from ${listFile.name}, with their wallet links? Past invoices are kept.`)) return;
     setBusy(true);
     try {
-      const r = await api<{ removed: number; kept: number }>("/api/invoices/parties/remove", "POST", { kind, ids: listFile.ids });
+      const r = await api<{ removed: number; kept: number; unlinked: number }>("/api/invoices/parties/remove", "POST", { kind, ids: listFile.ids });
       await reload();
-      notify("ok", `Removed ${r.removed} ${text.plural}${r.kept ? ` (kept ${r.kept}: at least one is needed)` : ""}.`);
+      onListChange?.("removed");
+      notify("ok", `Removed ${r.removed} ${text.plural}${r.unlinked ? ` and ${r.unlinked} wallet link${r.unlinked === 1 ? "" : "s"}` : ""}${r.kept ? ` (kept ${r.kept}: STRING FINTECH HK LTD. and at least one profile always stay)` : ""}.`);
     } catch (err) {
       notify("error", (err as Error).message);
     } finally {
@@ -435,7 +441,7 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
         </button>
       )}
       {listFile && <FileChip file={listFile} disabled={busy} removeLabel={`Remove this list's ${text.plural}`} onRemove={() => void removeList()} />}
-      {bulk && <BulkImport kind={kind} reload={reload} notify={notify} onDone={() => setBulk(false)} onImported={() => undefined} />}
+      {bulk && <BulkImport kind={kind} reload={reload} notify={notify} onDone={() => setBulk(false)} onImported={() => onListChange?.("imported")} />}
       {current && !edit && !bulk && (
         <div className="party-preview">
           {current.logo && <img src={current.logo} alt="" />}
@@ -619,22 +625,28 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   const [combine, setCombine] = useState(true);
 
   /** SALES sheet → replaces the table. Blank numbers/dates continue from the first row's number/date and the +1 Day/Month choice. */
-  async function upload(file: File | undefined) {
+  /** The loaded payments file: read again when Our Company / Bill To lists change. */
+  const salesUpload = useRef<File | null>(null);
+  async function upload(file: File | undefined, page: { senderId: number | null; clientId: number | null } = { senderId, clientId }, refreshed = false) {
     if (!file) return;
     if (file.size > MAX_UPLOAD) return notify("error", "The file must be 18 MB or smaller.");
+    salesUpload.current = file;
     setBusy(true);
     try {
       const data = (await readFile(file)).replace(/^data:[^,]*,/u, "");
       const first = rows[0];
       const r = await api<{ rows: FromRow[]; remembered: number; rememberedIssuer: number; warnings: string[] }>("/api/invoices/parse-sales", "POST", {
-        fileName: file.name, data, firstNumber, startDate: first?.date ?? "", step, description: first?.description ?? "", combine, clientId, senderId,
+        fileName: file.name, data, firstNumber, startDate: first?.date ?? "", step, description: first?.description ?? "", combine,
+        clientId: page.clientId, senderId: page.senderId,
       });
       const defaultWallet = setup.wallets[0]?.id ?? null;
       setRows(r.rows.map(x => ({ ...x, walletId: x.walletId ?? defaultWallet })));
       setWarnings(r.warnings);
       setSalesFile({ name: file.name, detail: `${r.rows.length} invoice${r.rows.length === 1 ? "" : "s"}${r.remembered ? ` · ${r.remembered} by remembered wallet` : ""}${r.rememberedIssuer ? ` · ${r.rememberedIssuer} with remembered Our Company` : ""}` });
       await reload(); // new wallets from the sheet
-      notify("ok", `${r.rows.length} invoice row${r.rows.length === 1 ? "" : "s"} loaded from ${file.name}.`);
+      notify("ok", refreshed
+        ? `Preview refreshed: ${r.rows.length} invoice row${r.rows.length === 1 ? "" : "s"} from ${file.name} re-read with the current Our Company / Bill To lists.`
+        : `${r.rows.length} invoice row${r.rows.length === 1 ? "" : "s"} loaded from ${file.name}.`);
     } catch (err) {
       notify("error", (err as Error).message);
     } finally {
@@ -644,6 +656,7 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
 
   /** × on the payments file: back to one empty row, ready for a new file. */
   function removeSalesFile() {
+    salesUpload.current = null;
     setSalesFile(null);
     setWarnings([]);
     setRows(renumber([{ number: "", date: today(), description: rows[0]?.description || "Advertising Services", amount: "", walletId: setup.wallets[0]?.id ?? null }]));
@@ -705,6 +718,18 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
     ? { ...r, lines: r.lines!.map((l, k) => (k ? { ...l, description: text, from: undefined } : l)) } : r)));
   const setClient = (i: number, id: number | null) => setRows(rs => renumber(rs.map((r, j) => (j === i ? { ...r, clientId: id } : r))));
   const changeBillTo = (id: number) => setClientId(id);
+  // × / Clear / Remove under Our Company or Bill To: that side goes back to STRING FINTECH HK LTD. and a loaded
+  // payments file is read again, so no removed company or wallet link stays in the preview. A new list re-reads it too.
+  const [listChange, setListChange] = useState<{ side: "sender" | "client"; change: "removed" | "imported" } | null>(null);
+  useEffect(() => {
+    if (!listChange) return;
+    setListChange(null);
+    const from = listChange.change === "removed" && listChange.side === "sender" ? preferredId(senders) : senderId;
+    const to = listChange.change === "removed" && listChange.side === "client" ? preferredId(clients) : clientId;
+    if (from !== senderId) changeFrom(from);
+    if (to !== clientId) setClientId(to);
+    if (salesUpload.current) void upload(salesUpload.current, { senderId: from, clientId: to }, true);
+  }, [listChange]); // eslint-disable-line react-hooks/exhaustive-deps -- runs once per list change, with the reloaded lists
   const changeFirst = (v: string) => { setFirstNumber(v); setRows(rs => renumber(rs, senderId, v)); };
   const changeFrom = (id: number | null) => { setSenderId(id); setRows(rs => renumber(rs, id)); };
   const setRowSender = (i: number, id: number | null) => setRows(rs => renumber(rs.map((r, j) => (j === i ? { ...r, senderId: id } : r))));
@@ -731,8 +756,10 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
   return (
     <div className="form-grid">
       <Card title="From / Bill To" icon="✉">
-        <PartyPicker kind="sender" parties={senders} value={senderId} onChange={changeFrom} reload={reload} notify={notify} saved={setup.lists?.sender} letterheads={setup.letterheads ?? {}} />
-        <PartyPicker kind="client" parties={clients} value={clientId} onChange={changeBillTo} reload={reload} notify={notify} saved={setup.lists?.client} />
+        <PartyPicker kind="sender" parties={senders} value={senderId} onChange={changeFrom} reload={reload} notify={notify} saved={setup.lists?.sender} letterheads={setup.letterheads ?? {}}
+          onListChange={change => setListChange({ side: "sender", change })} />
+        <PartyPicker kind="client" parties={clients} value={clientId} onChange={changeBillTo} reload={reload} notify={notify} saved={setup.lists?.client}
+          onListChange={change => setListChange({ side: "client", change })} />
       </Card>
       <Card title="Payment wallet" icon="◈">
         <WalletManager wallets={setup.wallets} reload={reload} notify={notify} />

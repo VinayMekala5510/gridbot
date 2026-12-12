@@ -376,10 +376,10 @@ test("removing an uploaded list deletes only its profiles (keeping one Bill To)"
   await inv.importParties("vendor", "old.csv", b64("Company Name\nKeep Co\n"));
   const r = await inv.importParties("vendor", "v.csv", b64("Company Name\nA Co\nB Co\nKeep Co\n"));
   assert.equal(r.ids.length, 3);
-  assert.deepEqual(await inv.removeParties("vendor", r.ids), { removed: 3, kept: 0 });
+  assert.deepEqual(await inv.removeParties("vendor", r.ids), { removed: 3, kept: 0, unlinked: 0 });
   assert.deepEqual((await inv.setup()).parties.vendor, []);
   const c = await inv.importParties("client", "c.csv", b64("Company Name\n7searchppc\nNew Client\n"));
-  assert.deepEqual(await inv.removeParties("client", c.ids), { removed: 1, kept: 1 });
+  assert.deepEqual(await inv.removeParties("client", c.ids), { removed: 1, kept: 1, unlinked: 0 });
   assert.equal((await inv.setup()).parties.client.length, 1);
 });
 
@@ -1274,4 +1274,48 @@ test("SFHK is given to STRING FINTECH HK LTD. once, unless another Our Company a
   await other.saveInvoiceParty({ kind: "sender", name: "Some Co", address: "", contact: "", logo: null, prefix: "SFHK" });
   const own2 = await other.saveInvoiceParty({ kind: "sender", name: "STRING FINTECH HK LTD.", address: "HK", contact: "", logo: null });
   assert.equal((await new InvoiceService(other).setup()).parties.sender.find(p => p.id === own2.id)!.prefix, "");
+});
+
+test("× / Clear under Our Company or Bill To deletes the removed companies' wallet links", async () => {
+  const store = new MemoryStore();
+  const inv = new InvoiceService(store);
+  const sf = (await inv.setup()).parties.sender.find(p => /STRING FINTECH/u.test(p.name))!;
+  const list = "Company Name,Address,Wallet Address\nWebby Group,1 Lane,WA\nChainwire,London,WB\nSTRING FINTECH HK LTD.,HK,WS\n";
+  const sheet = "Date,Amount,Wallet Address\n01-12-2026,1,WA\n02-12-2026,2,WB\n";
+  const issuers = async () => {
+    const st = await inv.setup();
+    const r = await inv.parseSales("p.csv", b64(sheet), { ...fill, firstNumber: "", combine: true, senderId: sf.id });
+    const name = (id: number | null | undefined, ps: { id: number; name: string }[]) => (id == null ? "-" : ps.find(p => p.id === id)?.name ?? "deleted");
+    return r.rows.map(x => `${name(x.senderId, st.parties.sender)} → ${name(x.clientId, st.parties.client)}`);
+  };
+  // 1. The list under Our Company: its wallets fill FROM.
+  const ours = await inv.importParties("sender", "companies.csv", b64(list));
+  assert.deepEqual(await issuers(), ["Webby Group → -", "Chainwire → -"]);
+  // 2. × on it: the companies and their 2 wallet links go; STRING FINTECH HK LTD. (also on the list) stays, with its wallet.
+  const r = await inv.removeParties("sender", ours.ids);
+  assert.deepEqual(r, { removed: 2, kept: 1, unlinked: 2 });
+  assert.deepEqual((await inv.setup()).parties.sender.map(p => p.name), ["STRING FINTECH HK LTD."]);
+  assert.deepEqual((await store.listWalletLinks("co-sales")).map(l => `${l.wallet}:${l.partyName}`), ["WS:STRING FINTECH HK LTD."]);
+  // 3. The same list under Bill To: FROM stays the page's STRING FINTECH, TO comes from the wallets.
+  const theirs = await inv.importParties("client", "companies.csv", b64(list));
+  assert.deepEqual(await issuers(), ["- → Webby Group", "- → Chainwire"]);
+  // Uploading it again under Our Company with the old links gone: only the new upload links them.
+  await store.saveWalletLink({ kind: "co-sales", wallet: "WA", partyId: 999, partyName: "Webby Group" });
+  // 4. Clear clients…: every client but STRING FINTECH HK LTD. goes, with the client links.
+  const clients = (await inv.setup()).parties.client;
+  const c = await inv.removeParties("client", clients.filter(p => !/STRING FINTECH/u.test(p.name)).map(p => p.id));
+  assert.deepEqual(c, { removed: 3, kept: 0, unlinked: 2 }); // Webby Group, Chainwire and the default 7searchppc
+  assert.deepEqual((await store.listWalletLinks("client")).map(l => l.wallet), ["WS"]);
+  // An old link to a deleted Webby Group is still ignored (no live Webby Group under Our Company).
+  assert.deepEqual(await issuers(), ["- → -", "- → -"]);
+  assert.ok(theirs.ids.length === 3);
+});
+
+test("deleting one Our Company profile deletes its wallet links; a kept profile of the same name keeps them", async () => {
+  const store = new MemoryStore();
+  const inv = new InvoiceService(store);
+  await inv.importParties("sender", "a.csv", b64("Company Name,Wallet Address\nA Co,W1\nB Co,W2\n"));
+  const a = (await inv.setup()).parties.sender.find(p => p.name === "A Co")!;
+  await inv.deleteParty(a.id);
+  assert.deepEqual((await store.listWalletLinks("co-sales")).map(l => l.partyName), ["B Co"]);
 });
