@@ -130,9 +130,10 @@ export function Invoices({ notify }: { notify: Notify }) {
 
   return (
     <div className="page">
-      <h1 className="page-title invoice-title">INVOICE BUILDER</h1>
       {/* One builder: the VENDOR tab is gone, past vouchers stay in the history below. */}
+      {/* Heading on the left, logo on the right of the same row. */}
       <div className="invoice-brand">
+        <h1 className="page-title invoice-title">INVOICE BUILDER</h1>
         {/* Transparent logo; the dark-theme copy has its tagline in light text. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img className="invoice-brand-logo on-dark" src="/brand/string-metaverse-logo-dark.png" alt="String Metaverse Ltd. — A Web3.0 Enterprise" width={691} height={160} />
