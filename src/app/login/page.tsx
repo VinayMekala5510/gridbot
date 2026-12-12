@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { Logo } from "../components/Logo";
+import { Brand } from "../components/Brand";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { api } from "../lib/client";
 
@@ -28,7 +28,7 @@ export default function LoginPage() {
     <main className="login-page">
       <ThemeToggle className="login-theme" />
       <form className="login-card" onSubmit={submit}>
-        <div className="brand login-brand"><Logo />gridbot<span className="dot">.</span></div>
+        <Brand className="login-brand" />
         <h1>Sign in</h1>
         <p className="muted">Grid trading control panel</p>
         <label className="field"><span>Username</span>
