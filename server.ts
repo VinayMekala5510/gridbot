@@ -11,7 +11,7 @@ import { MysqlStore } from "./src/server/store/mysql";
 import type { Store } from "./src/server/store/types";
 
 /** Logos shown on the sign-in page (served before login). */
-const BRAND_FILES = new Set(["/brand/v-emblem.png", "/brand/string-metaverse-logo.png", "/brand/string-metaverse-logo-dark.png"]);
+const BRAND_FILES = new Set(["/brand/string-metaverse-logo.png", "/brand/string-metaverse-logo-dark.png"]);
 
 // One process: the bot engine, the JSON/SSE API and the Next.js dashboard.
 // Bound to 127.0.0.1 by default; nginx (HTTPS) or an SSH tunnel sits in front.
@@ -51,7 +51,7 @@ async function main() {
   const server = createServer((req, res) => {
     // Everything except the login page, its assets and the login API needs a session.
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
-    const isPublic = path === "/login" || path.startsWith("/_next/") || path === "/favicon.ico" || path === "/icon.svg"
+    const isPublic = path === "/login" || path.startsWith("/_next/") || path === "/favicon.ico" || path === "/icon.png"
       || BRAND_FILES.has(path) || path === "/api/login" || path === "/api/logout" || path === "/api/health";
     const user = sessionUser(req);
     if (!isPublic && !user) {
