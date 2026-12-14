@@ -208,6 +208,7 @@ const ADDED_COLUMNS: { table: string; column: string; ddl: string }[] = [
   { table: "bots", column: "grid_model", ddl: "VARCHAR(20) NOT NULL DEFAULT 'step-grid'" },
   { table: "invoice_parties", column: "prefix", ddl: "VARCHAR(20) NOT NULL DEFAULT ''" },
   { table: "invoice_parties", column: "layout", ddl: "VARCHAR(20) NOT NULL DEFAULT 'classic'" },
+  { table: "invoice_wallets", column: "party_id", ddl: "INT NULL" },
   { table: "bots", column: "total_distance", ddl: "DECIMAL(38,18) NULL" },
   { table: "bots", column: "basket_distance", ddl: "DECIMAL(38,18) NULL" },
   { table: "bots", column: "squareoff_pnl", ddl: "DECIMAL(38,18) NOT NULL DEFAULT 0" },
@@ -605,14 +606,18 @@ export class MysqlStore implements Store {
   }
   async listInvoiceWallets() {
     const [rows] = await this.pool.query<Row[]>("SELECT * FROM invoice_wallets WHERE deleted_at IS NULL ORDER BY id");
-    return rows.map(r => ({ id: Number(r.id), label: String(r.label), address: String(r.address), createdAt: ms(r.created_at) }));
+    return rows.map(r => ({
+      id: Number(r.id), label: String(r.label), address: String(r.address), partyId: r.party_id == null ? null : Number(r.party_id), createdAt: ms(r.created_at),
+    }));
   }
-  async saveInvoiceWallet(w: { id?: number; label: string; address: string }) {
+  async saveInvoiceWallet(w: { id?: number; label: string; address: string; partyId?: number | null }) {
     let id = w.id;
-    if (id) await this.pool.execute("UPDATE invoice_wallets SET label = ?, address = ? WHERE id = ? AND deleted_at IS NULL", [w.label, w.address, id]);
+    if (id && w.partyId !== undefined) {
+      await this.pool.execute("UPDATE invoice_wallets SET label = ?, address = ?, party_id = ? WHERE id = ? AND deleted_at IS NULL", [w.label, w.address, w.partyId, id]);
+    } else if (id) await this.pool.execute("UPDATE invoice_wallets SET label = ?, address = ? WHERE id = ? AND deleted_at IS NULL", [w.label, w.address, id]);
     else {
       const [res] = await this.pool.execute<ResultSetHeader>(
-        "INSERT INTO invoice_wallets (label, address, created_at) VALUES (?,?,?)", [w.label, w.address, new Date()]);
+        "INSERT INTO invoice_wallets (label, address, party_id, created_at) VALUES (?,?,?,?)", [w.label, w.address, w.partyId ?? null, new Date()]);
       id = res.insertId;
     }
     const found = (await this.listInvoiceWallets()).find(x => x.id === id);

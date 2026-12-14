@@ -55,12 +55,12 @@ export class MemoryStore implements Store {
   }
   async deleteInvoiceParty(id: number) { const p = this.invoiceParties.find(x => x.id === id); if (p) p.deleted = true; }
   async listInvoiceWallets() { return this.invoiceWallets.filter(w => !w.deleted).map(({ deleted: _d, ...w }) => ({ ...w })); }
-  async saveInvoiceWallet(w: { id?: number; label: string; address: string }) {
+  async saveInvoiceWallet(w: { id?: number; label: string; address: string; partyId?: number | null }) {
     const old = w.id ? this.invoiceWallets.find(x => x.id === w.id && !x.deleted) : undefined;
     if (w.id && !old) throw new Error("Wallet not found");
     let id: number;
-    if (old) { Object.assign(old, { label: w.label, address: w.address }); id = old.id; }
-    else { id = ++this.seq; this.invoiceWallets.push({ id, label: w.label, address: w.address, createdAt: Date.now() }); }
+    if (old) { Object.assign(old, { label: w.label, address: w.address, partyId: w.partyId === undefined ? old.partyId : w.partyId }); id = old.id; }
+    else { id = ++this.seq; this.invoiceWallets.push({ id, label: w.label, address: w.address, partyId: w.partyId ?? null, createdAt: Date.now() }); }
     return (await this.listInvoiceWallets()).find(x => x.id === id)!;
   }
   async deleteInvoiceWallet(id: number) { const w = this.invoiceWallets.find(x => x.id === id); if (w) w.deleted = true; }

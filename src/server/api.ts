@@ -95,7 +95,9 @@ const layoutPreviewSchema = z.object({
   mode: z.enum(["from", "to"]), layout: z.string().max(10).refine(isDocLayout, "unknown document layout"), senderId: z.coerce.number().int().positive().optional(),
 });
 const letterheadSchema = z.object({ fileName: z.string().min(1).max(200), data: z.string().min(1).max(8 * 1024 * 1024) });
-const walletSchema = z.object({ id: z.number().int().positive().optional(), label: z.string().max(40), address: z.string().max(200) });
+const walletSchema = z.object({
+  id: z.number().int().positive().optional(), label: z.string().max(40), address: z.string().max(200), partyId: z.number().int().positive().nullable().optional(),
+});
 const fromSchema = z.object({
   mode: z.literal("from"),
   senderId: z.number().int().positive(),

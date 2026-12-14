@@ -146,7 +146,63 @@ export interface InvoiceWallet {
   /** Network / coin label, e.g. "SOL". */
   label: string;
   address: string;
+  /** The Our Company that receives payments on this wallet (null = a client's wallet, e.g. saved from a payments file). */
+  partyId: number | null;
   createdAt: number;
+}
+
+/** Network family of a wallet label (SOL, TRC20, ERC20, BEP20, …), or null when the label does not say. */
+export function labelNetwork(label: string): string | null {
+  const l = label.trim().toUpperCase();
+  if (/\b(TRX|TRON|TRC-?20)\b/.test(l)) return "TRX";
+  if (/\b(SOL|SOLANA|SPL)\b/.test(l)) return "SOL";
+  if (/\b(ETH|ERC-?20|BSC|BNB|BEP-?20|EVM|POLYGON|MATIC|ARB|ARBITRUM|BASE|OP|OPTIMISM|AVAX)\b/.test(l)) return "EVM";
+  if (/\b(BTC|BITCOIN)\b/.test(l)) return "BTC";
+  return null;
+}
+
+/** Network family of a wallet address by its format, or null when it is not recognised. */
+export function addressNetwork(address: string): string | null {
+  const a = address.trim();
+  if (/^0x[0-9a-fA-F]{40}$/.test(a)) return "EVM";
+  if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a)) return "TRX";
+  // (Legacy 1…/3… Bitcoin addresses look like Solana ones, so only bc1… is read as BTC.)
+  if (/^bc1[02-9ac-hj-np-z]{11,71}$/.test(a)) return "BTC";
+  if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a)) return "SOL";
+  return null;
+}
+
+/** Network / coin label for a wallet saved from an address alone (an 0x address is the same on BSC and ETH). */
+export function networkLabel(address: string): string {
+  return ({ SOL: "SOL", TRX: "TRX", EVM: "BSC/ETH", BTC: "BTC" } as Record<string, string>)[addressNetwork(address) ?? ""] ?? "Wallet";
+}
+
+export function walletNetwork(w: { label: string; address: string }): string | null {
+  return labelNetwork(w.label) ?? addressNetwork(w.address);
+}
+
+/**
+ * The wallet printed under Wallet Details on a SALES invoice. When the issuing Our Company has its own saved
+ * wallet(s), the client pays that company, so its receiving wallet is printed: the row's wallet if it is one of
+ * them, else the one on the same network as the row's (payments file) wallet, else its first one (also for a row
+ * with no wallet). Only an Our Company with no saved wallet at all prints the row's wallet (e.g. an outside company
+ * invoicing STRING FINTECH); with no row wallet either, none is printed.
+ */
+export function receivingWallet<W extends Pick<InvoiceWallet, "id" | "label" | "address" | "partyId">>(
+  wallets: W[], senderId: number | null | undefined, rowWallet: W | null | undefined,
+): W | null {
+  const own = senderId == null ? [] : wallets.filter(w => w.partyId === senderId);
+  if (!own.length) return rowWallet ?? null;
+  if (rowWallet && own.some(w => w.id === rowWallet.id)) return rowWallet;
+  const net = rowWallet ? walletNetwork(rowWallet) : null;
+  return (net && own.find(w => walletNetwork(w) === net)) || own[0];
+}
+
+/** "STRING FINTECH HK LTD. — SOL — 2wPsp7…Q97d" (company left out for a client's wallet). */
+export function walletOptionLabel(w: Pick<InvoiceWallet, "label" | "address" | "partyId">, parties: { id: number; name: string }[]): string {
+  const owner = w.partyId == null ? undefined : parties.find(p => p.id === w.partyId);
+  const short = w.address.length > 14 ? `${w.address.slice(0, 6)}…${w.address.slice(-4)}` : w.address;
+  return [owner?.name, w.label, short].filter(Boolean).join(" — ");
 }
 
 export interface InvoiceHistoryRow {

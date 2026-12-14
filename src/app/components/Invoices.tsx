@@ -2,7 +2,7 @@
 import { LayoutThumb } from "./LayoutThumb";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, descriptionRotor, fillBlankLines, DOC_LAYOUTS, displayDate, isIsoDate, modelPalette, money, numberRows,
+  addDays, addMonths, cleanPrefix, DEFAULT_DESCRIPTION, descriptionRotor, fillBlankLines, DOC_LAYOUTS, displayDate, isIsoDate, modelPalette, money, numberRows, receivingWallet, walletOptionLabel,
 } from "@/shared/invoices";
 import type {
   DayPayment, DocLayout, FromRow, InvoiceDescription, InvoiceLine, LineSource, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, InvoiceWallet, UploadedDescriptions, UploadedList,
@@ -27,7 +27,7 @@ const prefixLookup = (parties: InvoiceParty[], fallbackId: number | null) => (id
 
 /** An uploaded file: its name, a short result, and the ids of the profiles a company list saved. */
 type Uploaded = { name: string; detail: string; ids?: number[] };
-type ImportResult = { added: number; updated: number; unchanged: number; warnings: string[]; ids: number[]; walletLinks?: number };
+type ImportResult = { added: number; updated: number; unchanged: number; warnings: string[]; ids: number[]; walletLinks?: number; ownedWallets?: number };
 
 const importDetail = (r: Pick<ImportResult, "ids" | "added" | "updated"> & { warnings?: string[] }, plural: string) =>
   `${r.ids.length} ${plural} · ${r.added} added, ${r.updated} updated${r.warnings?.length ? ` · ${r.warnings.length} note${r.warnings.length === 1 ? "" : "s"}` : ""}`;
@@ -170,7 +170,7 @@ function BulkImport({ kind, reload, notify, onDone, onImported }: {
       await reload();
       setWarnings(r.warnings);
       onImported({ name: fileName === "pasted.tsv" ? "Pasted rows" : fileName, detail: importDetail(r, PARTY_TEXT[kind].plural), ids: r.ids });
-      notify("ok", `Imported: ${r.added} added, ${r.updated} updated${r.unchanged ? `, ${r.unchanged} already up to date` : ""}${r.walletLinks ? `; ${r.walletLinks} wallet${r.walletLinks === 1 ? "" : "s"} linked to ${kind === "client" ? "their Bill To client" : "their Our Company"}` : ""}.`);
+      notify("ok", `Imported: ${r.added} added, ${r.updated} updated${r.unchanged ? `, ${r.unchanged} already up to date` : ""}${r.walletLinks ? `; ${r.walletLinks} wallet${r.walletLinks === 1 ? "" : "s"} linked to ${kind === "client" ? "their Bill To client" : "their Our Company"}` : ""}${r.ownedWallets ? `; ${r.ownedWallets} saved as Payment wallets` : ""}.`);
       if (!r.warnings.length) onDone();
     } catch (err) {
       notify("error", (err as Error).message);
@@ -505,7 +505,9 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
   );
 }
 
-function WalletManager({ wallets, reload, notify }: { wallets: InvoiceWallet[]; reload: () => Promise<void>; notify: Notify }) {
+function WalletManager({ wallets, companies, companyId, reload, notify }: {
+  wallets: InvoiceWallet[]; companies: InvoiceParty[]; companyId: number | null; reload: () => Promise<void>; notify: Notify;
+}) {
   const [edit, setEdit] = useState<Partial<InvoiceWallet> | null>(null);
   const [busy, setBusy] = useState(false);
   const [pick, setPick] = useState<number | null>(null);
@@ -515,7 +517,7 @@ function WalletManager({ wallets, reload, notify }: { wallets: InvoiceWallet[]; 
     if (!edit) return;
     setBusy(true);
     try {
-      const saved = await api<{ id?: number }>("/api/invoices/wallets", "POST", { id: edit.id, label: edit.label ?? "", address: edit.address ?? "" });
+      const saved = await api<{ id?: number }>("/api/invoices/wallets", "POST", { id: edit.id, label: edit.label ?? "", address: edit.address ?? "", partyId: edit.partyId ?? null });
       await reload();
       if (saved?.id) setPick(saved.id);
       setEdit(null);
@@ -544,16 +546,22 @@ function WalletManager({ wallets, reload, notify }: { wallets: InvoiceWallet[]; 
       <div className="wallet-pick">
         {wallets.length > 0 ? (
           <select aria-label="Payment wallet" value={current?.id ?? ""} onChange={e => setPick(Number(e.target.value))}>
-            {wallets.map(w => <option key={w.id} value={w.id}>{w.label} — {w.address}</option>)}
+            {wallets.map(w => <option key={w.id} value={w.id}>{walletOptionLabel(w, companies)}</option>)}
           </select>
         ) : <span className="muted small">No wallets saved yet.</span>}
         {current && <button type="button" className="btn ghost small" disabled={busy || !!edit} onClick={() => setEdit({ ...current })}>Edit</button>}
         {current && <button type="button" className="btn ghost small danger-text" disabled={busy || !!edit} onClick={() => void remove(current)}>Remove</button>}
-        {!edit && <button type="button" className="btn secondary small" onClick={() => setEdit({ label: "", address: "" })}>＋ Add wallet</button>}
+        {!edit && <button type="button" className="btn secondary small" onClick={() => setEdit({ label: "", address: "", partyId: companyId })}>＋ Add wallet</button>}
       </div>
-      {current && <code className="wallet-full">{current.label}: {current.address}</code>}
+      {current && <code className="wallet-full">{companies.find(c => c.id === current.partyId)?.name ?? "No company (client wallet)"} · {current.label}: {current.address}</code>}
       {edit && (
         <div className="party-edit">
+          <Field label="Company (receives payments on this wallet)">
+            <select aria-label="Wallet company" value={edit.partyId ?? ""} onChange={e => setEdit({ ...edit, partyId: e.target.value ? Number(e.target.value) : null })}>
+              <option value="">— No company (a client's wallet) —</option>
+              {companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </Field>
           <div className="row2">
             <Field label="Network / coin"><input value={edit.label ?? ""} placeholder="SOL" onChange={e => setEdit({ ...edit, label: e.target.value })} maxLength={40} /></Field>
             <Field label="Address"><input value={edit.address ?? ""} onChange={e => setEdit({ ...edit, address: e.target.value })} maxLength={200} /></Field>
@@ -762,7 +770,12 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
           onListChange={change => setListChange({ side: "client", change })} />
       </Card>
       <Card title="Payment wallet" icon="◈">
-        <WalletManager wallets={setup.wallets} reload={reload} notify={notify} />
+        <WalletManager wallets={setup.wallets} companies={senders} companyId={senderId} reload={reload} notify={notify} />
+        <p className="muted small">
+          Invoices from an Our Company with a saved wallet print that company&apos;s own wallet under Wallet Details (same network as the
+          payment&apos;s wallet when it has one); the payments file&apos;s wallet still picks the Bill To client. An Our Company without a saved
+          wallet prints the payment&apos;s wallet.
+        </p>
       </Card>
       <Card title="Upload invoices" icon="⇪">
         <p className="muted small">
@@ -840,8 +853,14 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
                   <td>
                     <select value={r.walletId ?? ""} onChange={e => set(i, { walletId: e.target.value ? Number(e.target.value) : null })}>
                       <option value="">— none —</option>
-                      {setup.wallets.map(w => <option key={w.id} value={w.id}>{w.label} {w.address.slice(0, 6)}…{w.address.slice(-4)}</option>)}
+                      {setup.wallets.map(w => <option key={w.id} value={w.id}>{walletOptionLabel(w, senders)}</option>)}
                     </select>
+                    {(() => {
+                      const row = setup.wallets.find(w => w.id === r.walletId) ?? null;
+                      const printed = receivingWallet(setup.wallets, r.senderId ?? senderId, row);
+                      return printed && printed.id !== row?.id
+                        ? <div className="muted small" title={printed.address}>Prints: {walletOptionLabel(printed, senders)}</div> : null;
+                    })()}
                   </td>
                   <td>
                     <button type="button" className="btn ghost small" disabled={rows.length === 1} aria-label={`Remove row ${i + 1}`}

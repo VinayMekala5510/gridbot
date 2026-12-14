@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import Decimal from "decimal.js";
 import JSZip from "jszip";
-import { cleanPrefix, DEFAULT_DESCRIPTION, descriptionRotor, isDocLayout, isIsoDate, lineDescriptions, nextCounters, numberRows, prefixNumber, spreadNumber, walletKey } from "../../shared/invoices";
+import { cleanPrefix, DEFAULT_DESCRIPTION, descriptionRotor, isDocLayout, isIsoDate, lineDescriptions, nextCounters, networkLabel, numberRows, prefixNumber, receivingWallet, spreadNumber, walletKey } from "../../shared/invoices";
 import type { DayPayment, DocLayout, DayRecord, FromRow, LineSource, WalletDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceSetup, UploadedDescriptions, UploadedList, WalletLink } from "../../shared/invoices";
 import type { Store } from "../store/types";
 import { dayRecordDocx, fromInvoiceDocx, readLogo } from "./docx";
@@ -51,6 +51,8 @@ const listSetting = (kind: InvoicePartyKind) => `invoice.list.${kind}`;
 const DESCRIPTIONS_FILE_SETTING = "invoice.list.descriptions";
 const nameKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/gu, "");
 const DEFAULT_WALLET = { label: "SOL", address: "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d" };
+/** The default SOL wallet is STRING FINTECH HK LTD.'s receiving wallet: assigned to it once (a later change stays). */
+const DEFAULT_WALLET_OWNER_SETTING = "invoice.defaultWalletOwner";
 
 const MAX_ROWS = 500;
 const MAX_LOGO_BYTES = 1_000_000;
@@ -86,6 +88,12 @@ export class InvoiceService {
       for (const p of DEFAULT_PARTIES.filter(d => d.kind === kind)) await this.store.saveInvoiceParty({ ...p, logo: null });
     }
     if (!(await this.store.listInvoiceWallets()).length) await this.store.saveInvoiceWallet(DEFAULT_WALLET);
+    if (!(await this.store.getSetting(DEFAULT_WALLET_OWNER_SETTING))) {
+      const own = (await this.store.listInvoiceParties("sender")).find(p => nameKey(p.name) === nameKey(OWN_COMPANY.name));
+      const w = (await this.store.listInvoiceWallets()).find(x => x.address === DEFAULT_WALLET.address && x.partyId == null);
+      if (own && w) await this.store.saveInvoiceWallet({ id: w.id, label: w.label, address: w.address, partyId: own.id });
+      await this.store.setSetting(DEFAULT_WALLET_OWNER_SETTING, "1");
+    }
     // Only once: if it is removed from Bill To later, it stays removed.
     if (!(await this.store.getSetting(OWN_CLIENT_SETTING))) {
       const clients = await this.store.listInvoiceParties("client");
@@ -368,7 +376,34 @@ export class InvoiceService {
     const kinds: WalletLink["kind"][] = kind === "sender" ? ["co-sales", "co-vendor"] : ["client"];
     const keptNames = new Set(kept.map(p => p.name.trim().toLowerCase()));
     const names = removed.map(p => p.name).filter(n => !keptNames.has(n.trim().toLowerCase()));
+    if (kind === "sender") {
+      const gone = new Set(removed.filter(p => nameKey(p.name) !== nameKey(OWN_COMPANY.name)).map(p => p.id));
+      for (const w of await this.store.listInvoiceWallets()) if (w.partyId != null && gone.has(w.partyId)) await this.store.deleteInvoiceWallet(w.id);
+    }
     return this.store.deleteWalletLinks(kinds, removed.map(p => p.id), names);
+  }
+
+  /**
+   * Saves Our Company wallets (from its Excel list) as that company's Payment wallets: a new address gets the
+   * network read from its format (SOL, TRX, BSC/ETH, BTC); a saved one is assigned to the company (a plain
+   * "Wallet" label also gets the network). Returns how many were added or changed.
+   */
+  private async ownWallets(pairs: { wallet: string; party: InvoiceParty }[], companies: InvoiceParty[], warnings: string[]): Promise<number> {
+    const wallets = await this.store.listInvoiceWallets();
+    let changed = 0;
+    for (const { wallet, party } of pairs) {
+      const address = wallet.trim().slice(0, 200);
+      if (!address) continue;
+      const old = wallets.find(w => w.address === address);
+      const label = old && old.label !== "Wallet" ? old.label : networkLabel(address);
+      if (old && old.partyId === party.id && old.label === label) continue;
+      const before = old?.partyId != null && old.partyId !== party.id ? companies.find(c => c.id === old.partyId) : undefined;
+      if (before) warnings.push(`Wallet ${address} moved from ${before.name} to ${party.name} (it is listed under ${party.name} in this file)`);
+      const saved = await this.store.saveInvoiceWallet({ id: old?.id, label, address, partyId: party.id });
+      if (old) wallets[wallets.indexOf(old)] = saved; else wallets.push(saved);
+      changed++;
+    }
+    return changed;
   }
 
   /** Removes every saved vendor (before uploading a new list). Vouchers already generated are kept. */
@@ -378,11 +413,13 @@ export class InvoiceService {
     return vendors.length;
   }
 
-  async saveWallet(w: { id?: number; label: string; address: string }) {
+  /** partyId: the Our Company that receives payments on the wallet (null = none; left out = unchanged). */
+  async saveWallet(w: { id?: number; label: string; address: string; partyId?: number | null }) {
     const label = w.label.trim(), address = w.address.trim();
     if (!label || !address) throw new InvoiceError("Wallet label and address are required");
     if (w.id && !(await this.store.listInvoiceWallets()).some(x => x.id === w.id)) throw new InvoiceError("Wallet not found");
-    return this.store.saveInvoiceWallet({ id: w.id, label, address });
+    if (w.partyId != null) await this.party(w.partyId, "sender", "Our Company");
+    return this.store.saveInvoiceWallet({ id: w.id, label, address, partyId: w.partyId });
   }
 
   async deleteWallet(id: number): Promise<void> {
@@ -449,7 +486,8 @@ export class InvoiceService {
       let walletId: number | null = null;
       let walletAddress: string | undefined;
       if (r.wallet) {
-        const byLabel = wallets.filter(w => w.label.toLowerCase() === r.wallet.toLowerCase());
+        let byLabel = wallets.filter(w => w.label.toLowerCase() === r.wallet.toLowerCase());
+        if (byLabel.length > 1 && fill.senderId != null) byLabel = byLabel.filter(w => w.partyId === fill.senderId);
         let w = wallets.find(x => x.address === r.wallet) ?? (byLabel.length === 1 ? byLabel[0] : undefined);
         if (!w) {
           w = await this.store.saveInvoiceWallet({ label: "Wallet", address: r.wallet.slice(0, 200) });
@@ -565,11 +603,13 @@ export class InvoiceService {
       else pairs.push({ wallet, party: owners[0] });
     }
     if (pairs.length) await this.remember(kind === "client" ? "client" : "co-sales", pairs);
+    // Our Company lists: each company's Wallet Address is also its own receiving Payment wallet (printed on its invoices).
+    const ownedWallets = kind === "sender" ? await this.ownWallets(pairs, saved, warnings) : 0;
     if (ids.size) {
       const list: UploadedList = { name: fileName === "pasted.tsv" ? "Pasted rows" : fileName.slice(0, 200), ids: [...ids], added, updated, unchanged };
       await this.store.setSetting(listSetting(kind), JSON.stringify(list));
     }
-    return { added, updated, unchanged, warnings, ids: [...ids], walletLinks: pairs.length };
+    return { added, updated, unchanged, warnings, ids: [...ids], walletLinks: pairs.length, ownedWallets };
   }
 
   /**
@@ -627,17 +667,20 @@ export class InvoiceService {
       if (!client) throw new InvoiceError(`${n}: the selected Bill To client no longer exists`);
       const sender = r.senderId ? senders.get(r.senderId) : defaultSender;
       if (!sender) throw new InvoiceError(`${n}: the selected Our Company no longer exists`);
+      // Wallet Details: the Our Company's own receiving wallet when it has one (the client pays it); the row's
+      // (payments file) wallet still decides the Bill To client and is the one remembered below.
+      const printed = receivingWallet(wallets, sender.id, wallet ?? null);
       const remembered = multi ? r.lines!.slice(1).map((l, j) => ({ wallet: l.wallet, text: texts[j + 1] })) : [];
       // Line 1 changed by hand: kept for this wallet (list / default texts are not, so a wallet's invoices keep varying).
       const firstWallet = (multi ? r.lines![0].wallet : undefined) ?? wallet?.address;
       const rememberedFirst = r.descEdited && firstWallet ? [{ wallet: firstWallet, text: texts[0] }] : [];
-      return { ...r, client, sender, description: texts[0], amount, lines, remembered, rememberedFirst, wallet: wallet ?? null };
+      return { ...r, client, sender, description: texts[0], amount, lines, remembered, rememberedFirst, wallet: wallet ?? null, printed };
     });
     await this.checkIssued("from", prepared.map(r => ({ number: r.number, party: r.sender })));
     const batchId = this.batchId();
     const out: InvoiceHistoryRow[] = [];
     for (const r of prepared) {
-      const docx = await this.invoiceDocx({ sender: r.sender, client: r.client, number: r.number, date: r.date, lines: r.lines, amount: r.amount, wallet: r.wallet });
+      const docx = await this.invoiceDocx({ sender: r.sender, client: r.client, number: r.number, date: r.date, lines: r.lines, amount: r.amount, wallet: r.printed });
       out.push(await this.store.insertInvoice({
         mode: "from", batchId, number: r.number, date: r.date, issuer: r.sender.name, billTo: r.client.name,
         description: r.description, total: r.amount, fileName: `Invoice_${safe(r.number)}_${safe(r.client.name)}_${r.date}.docx`, docx,

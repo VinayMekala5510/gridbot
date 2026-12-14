@@ -196,7 +196,8 @@ export interface Store {
   /** null removes it. */
   saveLetterhead(partyId: number, file: { fileName: string; docx: Buffer } | null): Promise<void>;
   listInvoiceWallets(): Promise<InvoiceWallet[]>;
-  saveInvoiceWallet(w: { id?: number; label: string; address: string }): Promise<InvoiceWallet>;
+  /** partyId: the Our Company owning the wallet (null = none; left out = unchanged on update, none on insert). */
+  saveInvoiceWallet(w: { id?: number; label: string; address: string; partyId?: number | null }): Promise<InvoiceWallet>;
   deleteInvoiceWallet(id: number): Promise<void>;
   insertInvoice(i: Omit<InvoiceHistoryRow, "id" | "createdAt"> & { docx: Buffer }): Promise<InvoiceHistoryRow>;
   /** Newest first. */

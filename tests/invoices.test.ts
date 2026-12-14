@@ -13,6 +13,8 @@ import {
   sampleClientsXlsx, sampleCompaniesXlsx, samplePartiesXlsx, sampleSalesXlsx, sampleXlsx, shortDateOrder, writeXlsx,
 } from "../src/server/invoices/sheet";
 import { MemoryStore } from "../src/server/store/memory";
+import { addressNetwork, networkLabel, receivingWallet, walletOptionLabel } from "../src/shared/invoices";
+import type { InvoiceParty } from "../src/shared/invoices";
 
 /** A store where STRING FINTECH HK LTD. was already added to Bill To once and then removed (one default client). */
 function oneClientStore(): MemoryStore {
@@ -1318,4 +1320,121 @@ test("deleting one Our Company profile deletes its wallet links; a kept profile 
   const a = (await inv.setup()).parties.sender.find(p => p.name === "A Co")!;
   await inv.deleteParty(a.id);
   assert.deepEqual((await store.listWalletLinks("co-sales")).map(l => l.partyName), ["B Co"]);
+});
+
+const OWN_SOL = "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d";
+const OWN_TRX = "TPoEUuQ1hJ6f8Zr9k2YxW3vN5mA7bC4dEs";
+const CLIENT_TRX = "TXcLientWa11etAddr3ssForTesting9ZQ";
+const CLIENT_SOL = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
+const CLIENT_EVM = "0x52908400098527886E0F7030069857D2E4169EE7";
+
+test("receivingWallet: an Our Company's own wallet on the payment's network, else the payment's wallet", () => {
+  assert.deepEqual([OWN_SOL, OWN_TRX, CLIENT_TRX, CLIENT_SOL, CLIENT_EVM, "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "WA"].map(addressNetwork),
+    ["SOL", "TRX", "TRX", "SOL", "EVM", "BTC", null]);
+  const w = (id: number, label: string, address: string, partyId: number | null) => ({ id, label, address, partyId });
+  const sol = w(1, "SOL", OWN_SOL, 7), trx = w(2, "USDT TRC20", OWN_TRX, 7), other = w(3, "SOL", "Other111111111111111111111111111111", 8);
+  const cTrx = w(10, "Wallet", CLIENT_TRX, null), cEvm = w(11, "Wallet", CLIENT_EVM, null), cNamed = w(12, "TRON", "client-wallet", null);
+  const all = [sol, trx, other, cTrx, cEvm, cNamed];
+  assert.equal(receivingWallet(all, 7, cTrx), trx);       // same network by address format
+  assert.equal(receivingWallet(all, 7, cNamed), trx);     // same network by label
+  assert.equal(receivingWallet(all, 7, cEvm), sol);       // no EVM wallet: the company's first
+  assert.equal(receivingWallet(all, 7, sol), sol);        // the company's own wallet picked on the row
+  assert.equal(receivingWallet(all, 7, other), sol);      // another company's wallet is not printed
+  assert.equal(receivingWallet(all, 9, cTrx), cTrx);      // a company with no saved wallet: the payment's wallet
+  assert.equal(receivingWallet(all, 7, null), sol);       // no row wallet: still the company's wallet
+  assert.equal(receivingWallet(all, 9, null), null);      // no wallet anywhere: none
+  assert.equal(walletOptionLabel(trx, [{ id: 7, name: "STRING FINTECH HK LTD." }]), "STRING FINTECH HK LTD. — USDT TRC20 — TPoEUu…4dEs");
+  assert.equal(walletOptionLabel(cNamed, []), "TRON — client-wallet");
+});
+
+test("service: STRING FINTECH invoices print its own receiving wallet; the file's wallet still picks Bill To", async () => {
+  const inv = new InvoiceService(oneClientStore());
+  const setup = await inv.setup();
+  const sf = setup.parties.sender[0];
+  const client = setup.parties.client[0];
+  // The default SOL wallet belongs to STRING FINTECH HK LTD.
+  assert.equal(setup.wallets[0].address, OWN_SOL);
+  assert.equal(setup.wallets[0].partyId, sf.id);
+  const trx = await inv.saveWallet({ label: "USDT TRC20", address: OWN_TRX, partyId: sf.id });
+  assert.equal(trx.partyId, sf.id);
+  await assert.rejects(inv.saveWallet({ label: "X", address: "Y", partyId: 99999 }), InvoiceError);
+  const outside = await inv.saveParty({ kind: "sender", name: "Outside Media LLC", address: "", contact: "" });
+
+  const b64 = (s: string) => Buffer.from(s).toString("base64");
+  const csv = `Date,Amount,Wallet Address\n2026-12-01,100,${CLIENT_TRX}\n2026-12-02,50,${CLIENT_SOL}\n2026-12-03,25,${CLIENT_EVM}\n`;
+  const sales = await inv.parseSales("s.csv", b64(csv), { ...fill, senderId: sf.id });
+  assert.equal(sales.rows.length, 3);
+  const saved = (await inv.setup()).wallets;
+  // Wallets saved from the payments file belong to no company.
+  assert.ok(sales.rows.every(r => saved.find(w => w.id === r.walletId)?.partyId === null));
+
+  const gen = await inv.generateFrom({ senderId: sf.id, clientId: client.id, rows: pickRows(sales.rows) });
+  const texts = await Promise.all(gen.invoices.map(async i => docText((await inv.file(i.id)).docx)));
+  assert.ok(texts[0].includes(OWN_TRX) && !texts[0].includes(CLIENT_TRX), "TRX payment → STRING FINTECH's TRX wallet");
+  assert.ok(texts[1].includes(OWN_SOL) && !texts[1].includes(CLIENT_SOL), "SOL payment → STRING FINTECH's SOL wallet");
+  assert.ok(texts[2].includes(OWN_SOL) && !texts[2].includes(CLIENT_EVM), "no EVM wallet → its first wallet");
+
+  // The client's own wallets were remembered for Bill To: the next file is matched to it.
+  const again = await inv.parseSales("s.csv", b64(csv), { ...fill, firstNumber: "INV-0200", senderId: sf.id });
+  assert.ok(again.rows.every(r => r.clientId === client.id));
+
+  // An outside company (no saved wallet) invoicing STRING FINTECH keeps printing the payment's wallet.
+  const ext = await inv.generateFrom({
+    senderId: outside.id, clientId: client.id,
+    rows: [{ number: "EXT-1", date: "2026-12-04", description: "Ads", amount: "10", walletId: sales.rows[0].walletId }],
+  });
+  const extText = await docText((await inv.file(ext.invoices[0].id)).docx);
+  assert.ok(extText.includes(CLIENT_TRX) && !extText.includes(OWN_TRX));
+
+  // Editing a wallet keeps its company unless one is given; null clears it.
+  assert.equal((await inv.saveWallet({ id: trx.id, label: "TRC20", address: OWN_TRX })).partyId, sf.id);
+  assert.equal((await inv.saveWallet({ id: trx.id, label: "TRC20", address: OWN_TRX, partyId: null })).partyId, null);
+});
+
+test("service: every Our Company's Excel wallet is its Payment wallet and prints on its invoices; removal keeps STRING FINTECH's", async () => {
+  assert.deepEqual([OWN_SOL, OWN_TRX, CLIENT_EVM, "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "abc"].map(networkLabel), ["SOL", "TRX", "BSC/ETH", "BTC", "Wallet"]);
+  const inv = new InvoiceService(oneClientStore());
+  const setup = await inv.setup();
+  const sf = setup.parties.sender[0];
+  const client = setup.parties.client[0];
+  const b64 = (s: string) => Buffer.from(s).toString("base64");
+  const A_TRX = "TAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", A_EVM = "0x1111111111111111111111111111111111111111", B_SOL = "Bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const list = `Company Name,Company Address,Wallet Address\n` +
+    `STRING FINTECH HK LTD.,"Flat/RM 606, HK",${OWN_TRX}\n` +
+    `Alpha Media Ltd,1 Alpha Road,"${A_TRX}, ${A_EVM}"\n` +
+    `Beta Ads Ltd,2 Beta Street,${B_SOL}\n`;
+  const imp = await inv.importParties("sender", "companies.csv", b64(list));
+  assert.equal(imp.ownedWallets, 4);
+  const after = await inv.setup();
+  const alpha = after.parties.sender.find(p => p.name === "Alpha Media Ltd")!;
+  const beta = after.parties.sender.find(p => p.name === "Beta Ads Ltd")!;
+  const owned = (id: number) => after.wallets.filter(w => w.partyId === id).map(w => [w.label, w.address]);
+  assert.deepEqual(owned(alpha.id), [["TRX", A_TRX], ["BSC/ETH", A_EVM]]);
+  assert.deepEqual(owned(beta.id), [["SOL", B_SOL]]);
+  assert.deepEqual(owned(sf.id), [["SOL", OWN_SOL], ["TRX", OWN_TRX]]);
+
+  // Payments (client wallets): TRX, EVM and SOL. Each company prints its own wallet on the same network, else its first.
+  const csv = `Date,Amount,Wallet Address\n2026-12-01,100,${CLIENT_TRX}\n2026-12-02,50,${CLIENT_EVM}\n2026-12-03,25,${CLIENT_SOL}\n`;
+  const sales = await inv.parseSales("s.csv", b64(csv), { ...fill, senderId: sf.id });
+  const printed = async (sender: InvoiceParty, prefix: string, rows = sales.rows) => {
+    const gen = await inv.generateFrom({ senderId: sender.id, clientId: client.id, rows: rows.map((r, i) => ({ ...r, number: `${prefix}-${i + 1}`, senderId: sender.id })) });
+    return Promise.all(gen.invoices.map(async i => docText((await inv.file(i.id)).docx)));
+  };
+  const has = (texts: string[], wallets: string[]) => wallets.forEach((w, i) => assert.ok(texts[i].includes(w), `invoice ${i + 1} prints ${w}`));
+  has(await printed(alpha, "A"), [A_TRX, A_EVM, A_TRX]);
+  has(await printed(beta, "B"), [B_SOL, B_SOL, B_SOL]);
+  has(await printed(sf, "S"), [OWN_TRX, OWN_SOL, OWN_SOL]);
+  for (const t of await printed(beta, "B2")) assert.ok(![CLIENT_TRX, CLIENT_EVM, CLIENT_SOL].some(c => t.includes(c)));
+  // A row with no wallet still prints the company's wallet.
+  has(await printed(alpha, "A0", [{ ...sales.rows[0], walletId: null }]), [A_TRX]);
+  // The payments file still fills Bill To.
+  assert.ok((await inv.parseSales("s.csv", b64(csv), { ...fill, firstNumber: "INV-0300", senderId: sf.id })).rows.every(r => r.clientId === client.id));
+
+  // × on the uploaded list: Alpha's and Beta's wallets go; STRING FINTECH HK LTD. and its wallets stay.
+  const removed = await inv.removeParties("sender", imp.ids);
+  assert.equal(removed.removed, 2);
+  const left = await inv.setup();
+  assert.ok(left.parties.sender.some(p => p.id === sf.id));
+  assert.deepEqual(left.wallets.filter(w => w.partyId !== null).map(w => w.address), [OWN_SOL, OWN_TRX]);
+  assert.ok(!left.wallets.some(w => [A_TRX, A_EVM, B_SOL].includes(w.address)));
 });
