@@ -183,16 +183,19 @@ export function walletNetwork(w: { label: string; address: string }): string | n
 
 /**
  * The wallet printed under Wallet Details on a SALES invoice. When the issuing Our Company has its own saved
- * wallet(s), the client pays that company, so its receiving wallet is printed: the row's wallet if it is one of
+ * wallet(s), the client pays that company, so its receiving wallet is printed: the one last added, edited or
+ * selected for it in Payment wallets (`primaryId`) always wins; else the row's wallet if it is one of
  * them, else the one on the same network as the row's (payments file) wallet, else its first one (also for a row
  * with no wallet). Only an Our Company with no saved wallet at all prints the row's wallet (e.g. an outside company
  * invoicing STRING FINTECH); with no row wallet either, none is printed.
  */
 export function receivingWallet<W extends Pick<InvoiceWallet, "id" | "label" | "address" | "partyId">>(
-  wallets: W[], senderId: number | null | undefined, rowWallet: W | null | undefined,
+  wallets: W[], senderId: number | null | undefined, rowWallet: W | null | undefined, primaryId?: number | null,
 ): W | null {
   const own = senderId == null ? [] : wallets.filter(w => w.partyId === senderId);
   if (!own.length) return rowWallet ?? null;
+  const primary = primaryId == null ? undefined : own.find(w => w.id === primaryId);
+  if (primary) return primary;
   if (rowWallet && own.some(w => w.id === rowWallet.id)) return rowWallet;
   const net = rowWallet ? walletNetwork(rowWallet) : null;
   return (net && own.find(w => walletNetwork(w) === net)) || own[0];
@@ -326,6 +329,8 @@ export function lineDescriptions(first: string, rest: (string | undefined)[]): s
 export interface InvoiceSetup {
   parties: Record<InvoicePartyKind, InvoiceParty[]>;
   wallets: InvoiceWallet[];
+  /** Our Company id → the wallet last added, edited or selected for it in Payment wallets: printed on all its invoices. */
+  primaryWallets: Record<number, number>;
   /** Next counter per shortcut, from the documents already generated (SALES = from, VENDOR = to). */
   counters: Record<InvoiceMode, Record<string, number>>;
   /** Uploaded descriptions for lines 2+, in upload order. */

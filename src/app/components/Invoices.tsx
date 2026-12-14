@@ -505,23 +505,47 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
   );
 }
 
-function WalletManager({ wallets, companies, companyId, reload, notify }: {
-  wallets: InvoiceWallet[]; companies: InvoiceParty[]; companyId: number | null; reload: () => Promise<void>; notify: Notify;
+function WalletManager({ wallets, primary, companies, companyId, reload, notify }: {
+  wallets: InvoiceWallet[]; primary: Record<number, number>; companies: InvoiceParty[]; companyId: number | null; reload: () => Promise<void>; notify: Notify;
 }) {
   const [edit, setEdit] = useState<Partial<InvoiceWallet> | null>(null);
   const [busy, setBusy] = useState(false);
   const [pick, setPick] = useState<number | null>(null);
-  const current = wallets.find(w => w.id === pick) ?? wallets[0] ?? null;
+  // Only Our Company wallets are listed (client wallets from payments files stay out of the way), grouped by company.
+  const order = new Map(companies.map((c, i) => [c.id, i]));
+  const owned = wallets.filter(w => w.partyId != null && order.has(w.partyId))
+    .sort((a, b) => order.get(a.partyId!)! - order.get(b.partyId!)! || a.id - b.id);
+  const ofCompany = owned.filter(w => w.partyId === companyId);
+  const current = owned.find(w => w.id === pick)
+    ?? ofCompany.find(w => w.id === primary[companyId ?? 0]) ?? ofCompany[0] ?? owned[0] ?? null;
+  const ownerName = (w: InvoiceWallet) => companies.find(c => c.id === w.partyId)?.name ?? "";
+  const isPrimary = (w: InvoiceWallet) => w.partyId != null && primary[w.partyId] === w.id;
+  // Another Our Company chosen above: show its wallet.
+  useEffect(() => { setPick(null); }, [companyId]);
+
+  async function choose(id: number) {
+    setPick(id);
+    setBusy(true);
+    try {
+      const w = await api<InvoiceWallet>(`/api/invoices/wallets/${id}/primary`, "POST");
+      await reload();
+      notify("ok", `${w.label} ${w.address.slice(0, 6)}… now prints on ${ownerName(w)}'s invoices.`);
+    } catch (err) {
+      notify("error", (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function save() {
     if (!edit) return;
     setBusy(true);
     try {
-      const saved = await api<{ id?: number }>("/api/invoices/wallets", "POST", { id: edit.id, label: edit.label ?? "", address: edit.address ?? "", partyId: edit.partyId ?? null });
+      const saved = await api<InvoiceWallet>("/api/invoices/wallets", "POST", { id: edit.id, label: edit.label ?? "", address: edit.address ?? "", partyId: edit.partyId ?? null });
       await reload();
       if (saved?.id) setPick(saved.id);
       setEdit(null);
-      notify("ok", "Wallet saved.");
+      notify("ok", `Wallet saved — it now prints on ${ownerName(saved)}'s invoices.`);
     } catch (err) {
       notify("error", (err as Error).message);
     } finally {
@@ -542,23 +566,28 @@ function WalletManager({ wallets, companies, companyId, reload, notify }: {
 
   return (
     <div className="stack">
-      <span className="field-label">Payment wallets ({wallets.length})</span>
+      <span className="field-label">Payment wallets ({owned.length})</span>
       <div className="wallet-pick">
-        {wallets.length > 0 ? (
-          <select aria-label="Payment wallet" value={current?.id ?? ""} onChange={e => setPick(Number(e.target.value))}>
-            {wallets.map(w => <option key={w.id} value={w.id}>{walletOptionLabel(w, companies)}</option>)}
+        {owned.length > 0 ? (
+          <select aria-label="Payment wallet" value={current?.id ?? ""} disabled={busy} onChange={e => void choose(Number(e.target.value))}>
+            {owned.map(w => <option key={w.id} value={w.id}>{isPrimary(w) ? "★ " : ""}{walletOptionLabel(w, companies)}</option>)}
           </select>
-        ) : <span className="muted small">No wallets saved yet.</span>}
+        ) : <span className="muted small">No company wallets saved yet.</span>}
         {current && <button type="button" className="btn ghost small" disabled={busy || !!edit} onClick={() => setEdit({ ...current })}>Edit</button>}
         {current && <button type="button" className="btn ghost small danger-text" disabled={busy || !!edit} onClick={() => void remove(current)}>Remove</button>}
         {!edit && <button type="button" className="btn secondary small" onClick={() => setEdit({ label: "", address: "", partyId: companyId })}>＋ Add wallet</button>}
       </div>
-      {current && <code className="wallet-full">{companies.find(c => c.id === current.partyId)?.name ?? "No company (client wallet)"} · {current.label}: {current.address}</code>}
+      {current && (
+        <code className="wallet-full">
+          {ownerName(current)} · {current.label}: {current.address}
+          {isPrimary(current) ? " · ★ prints on its invoices" : ""}
+        </code>
+      )}
       {edit && (
         <div className="party-edit">
           <Field label="Company (receives payments on this wallet)">
             <select aria-label="Wallet company" value={edit.partyId ?? ""} onChange={e => setEdit({ ...edit, partyId: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">— No company (a client's wallet) —</option>
+              {edit.partyId == null && <option value="">— Choose the company —</option>}
               {companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </Field>
@@ -567,7 +596,7 @@ function WalletManager({ wallets, companies, companyId, reload, notify }: {
             <Field label="Address"><input value={edit.address ?? ""} onChange={e => setEdit({ ...edit, address: e.target.value })} maxLength={200} /></Field>
           </div>
           <div className="inline">
-            <button type="button" className="btn primary" disabled={busy || !edit.label?.trim() || !edit.address?.trim()} onClick={() => void save()}>Save wallet</button>
+            <button type="button" className="btn primary" disabled={busy || edit.partyId == null || !edit.label?.trim() || !edit.address?.trim()} onClick={() => void save()}>Save wallet</button>
             <button type="button" className="btn ghost" disabled={busy} onClick={() => setEdit(null)}>Cancel</button>
           </div>
         </div>
@@ -770,11 +799,11 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
           onListChange={change => setListChange({ side: "client", change })} />
       </Card>
       <Card title="Payment wallet" icon="◈">
-        <WalletManager wallets={setup.wallets} companies={senders} companyId={senderId} reload={reload} notify={notify} />
+        <WalletManager wallets={setup.wallets} primary={setup.primaryWallets ?? {}} companies={senders} companyId={senderId} reload={reload} notify={notify} />
         <p className="muted small">
-          Invoices from an Our Company with a saved wallet print that company&apos;s own wallet under Wallet Details (same network as the
-          payment&apos;s wallet when it has one); the payments file&apos;s wallet still picks the Bill To client. An Our Company without a saved
-          wallet prints the payment&apos;s wallet.
+          Only Our Company wallets are listed. The ★ wallet — the one you last added, edited or selected here for a company — prints
+          under Wallet Details on all of that company&apos;s invoices. Without one, the company&apos;s wallet on the payment&apos;s network prints. The
+          payments file&apos;s wallet still picks the Bill To client; an Our Company with no wallet at all prints the payment&apos;s wallet.
         </p>
       </Card>
       <Card title="Upload invoices" icon="⇪">
@@ -857,7 +886,8 @@ function FromMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () =
                     </select>
                     {(() => {
                       const row = setup.wallets.find(w => w.id === r.walletId) ?? null;
-                      const printed = receivingWallet(setup.wallets, r.senderId ?? senderId, row);
+                      const from = r.senderId ?? senderId;
+                      const printed = receivingWallet(setup.wallets, from, row, from == null ? null : setup.primaryWallets?.[from]);
                       return printed && printed.id !== row?.id
                         ? <div className="muted small" title={printed.address}>Prints: {walletOptionLabel(printed, senders)}</div> : null;
                     })()}

@@ -351,6 +351,9 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
         if (method === "POST" && path === "/api/invoices/wallets") {
           return send(res, 200, await inv.saveWallet(parse(walletSchema, await readJson(req)))), true;
         }
+        if (method === "POST" && (m = path.match(/^\/api\/invoices\/wallets\/(\d+)\/primary$/u))) {
+          return send(res, 200, await inv.choosePrimaryWallet(Number(m[1]))), true;
+        }
         if (method === "DELETE" && (m = path.match(/^\/api\/invoices\/wallets\/(\d+)$/u))) {
           await inv.deleteWallet(Number(m[1]));
           return send(res, 200, { ok: true }), true;

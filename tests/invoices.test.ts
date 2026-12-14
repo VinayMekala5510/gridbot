@@ -1343,6 +1343,10 @@ test("receivingWallet: an Our Company's own wallet on the payment's network, els
   assert.equal(receivingWallet(all, 9, cTrx), cTrx);      // a company with no saved wallet: the payment's wallet
   assert.equal(receivingWallet(all, 7, null), sol);       // no row wallet: still the company's wallet
   assert.equal(receivingWallet(all, 9, null), null);      // no wallet anywhere: none
+  assert.equal(receivingWallet(all, 7, cTrx, sol.id), sol);  // the wallet chosen in Payment wallets wins
+  assert.equal(receivingWallet(all, 7, trx, sol.id), sol);
+  assert.equal(receivingWallet(all, 7, cTrx, other.id), trx); // a choice for another company is ignored
+  assert.equal(receivingWallet(all, 9, cTrx, other.id), cTrx);
   assert.equal(walletOptionLabel(trx, [{ id: 7, name: "STRING FINTECH HK LTD." }]), "STRING FINTECH HK LTD. — USDT TRC20 — TPoEUu…4dEs");
   assert.equal(walletOptionLabel(cNamed, []), "TRON — client-wallet");
 });
@@ -1370,9 +1374,11 @@ test("service: STRING FINTECH invoices print its own receiving wallet; the file'
 
   const gen = await inv.generateFrom({ senderId: sf.id, clientId: client.id, rows: pickRows(sales.rows) });
   const texts = await Promise.all(gen.invoices.map(async i => docText((await inv.file(i.id)).docx)));
-  assert.ok(texts[0].includes(OWN_TRX) && !texts[0].includes(CLIENT_TRX), "TRX payment → STRING FINTECH's TRX wallet");
-  assert.ok(texts[1].includes(OWN_SOL) && !texts[1].includes(CLIENT_SOL), "SOL payment → STRING FINTECH's SOL wallet");
-  assert.ok(texts[2].includes(OWN_SOL) && !texts[2].includes(CLIENT_EVM), "no EVM wallet → its first wallet");
+  // The TRX wallet was just added in Payment wallets: it prints on every STRING FINTECH invoice.
+  assert.deepEqual((await inv.setup()).primaryWallets, { [sf.id]: trx.id });
+  assert.ok(texts[0].includes(OWN_TRX) && !texts[0].includes(CLIENT_TRX));
+  assert.ok(texts[1].includes(OWN_TRX) && !texts[1].includes(CLIENT_SOL) && !texts[1].includes(OWN_SOL));
+  assert.ok(texts[2].includes(OWN_TRX) && !texts[2].includes(CLIENT_EVM));
 
   // The client's own wallets were remembered for Bill To: the next file is matched to it.
   const again = await inv.parseSales("s.csv", b64(csv), { ...fill, firstNumber: "INV-0200", senderId: sf.id });
@@ -1437,4 +1443,51 @@ test("service: every Our Company's Excel wallet is its Payment wallet and prints
   assert.ok(left.parties.sender.some(p => p.id === sf.id));
   assert.deepEqual(left.wallets.filter(w => w.partyId !== null).map(w => w.address), [OWN_SOL, OWN_TRX]);
   assert.ok(!left.wallets.some(w => [A_TRX, A_EVM, B_SOL].includes(w.address)));
+});
+
+test("service: a wallet added, edited or selected in Payment wallets prints on all the company's invoices, over the Excel wallets", async () => {
+  const inv = new InvoiceService(oneClientStore());
+  const setup = await inv.setup();
+  const sf = setup.parties.sender[0];
+  const client = setup.parties.client[0];
+  const b64 = (s: string) => Buffer.from(s).toString("base64");
+  const A_TRX = "TAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", A_SOL = "Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const list = `Company Name,Wallet Address\nSTRING FINTECH HK LTD.,${OWN_TRX}\nAlpha Media Ltd,"${A_TRX}\n${A_SOL}"\n`;
+  await inv.importParties("sender", "companies.csv", b64(list));
+  // An Excel upload chooses nothing: the payment's network decides.
+  assert.deepEqual((await inv.setup()).primaryWallets, {});
+  const alpha = (await inv.setup()).parties.sender.find(p => p.name === "Alpha Media Ltd")!;
+  const sales = await inv.parseSales("s.csv", b64(`Date,Amount,Wallet Address\n2026-12-01,100,${CLIENT_TRX}\n2026-12-02,50,${CLIENT_SOL}\n`), { ...fill, senderId: sf.id });
+  let n = 0;
+  const printed = async (sender: InvoiceParty) => {
+    const gen = await inv.generateFrom({ senderId: sender.id, clientId: client.id, rows: sales.rows.map(r => ({ ...r, number: `P-${++n}`, senderId: sender.id })) });
+    return Promise.all(gen.invoices.map(async i => docText((await inv.file(i.id)).docx)));
+  };
+  const all = async (sender: InvoiceParty, wallet: string) => (await printed(sender)).forEach(t => assert.ok(t.includes(wallet), `prints ${wallet}`));
+  const [t1, t2] = await printed(sf);
+  assert.ok(t1.includes(OWN_TRX) && t2.includes(OWN_SOL));
+
+  // Selected in Payment wallets: SOL prints on every STRING FINTECH invoice, the TRX payment too.
+  const solId = (await inv.setup()).wallets.find(w => w.address === OWN_SOL)!.id;
+  await inv.choosePrimaryWallet(solId);
+  await all(sf, OWN_SOL);
+  // Added by hand: the new wallet wins at once.
+  const NEW_EVM = "0x2222222222222222222222222222222222222222";
+  const added = await inv.saveWallet({ label: "BSC", address: NEW_EVM, partyId: sf.id });
+  await all(sf, NEW_EVM);
+  // Uploading the Excel again does not override the hand choice.
+  await inv.importParties("sender", "companies.csv", b64(list));
+  assert.equal((await inv.setup()).primaryWallets[sf.id], added.id);
+  await all(sf, NEW_EVM);
+  // Editing Alpha's SOL wallet makes it Alpha's; STRING FINTECH's choice stays.
+  const aSol = (await inv.setup()).wallets.find(w => w.address === A_SOL)!;
+  await inv.saveWallet({ id: aSol.id, label: "SOL (main)", address: A_SOL });
+  await all(alpha, A_SOL);
+  assert.deepEqual((await inv.setup()).primaryWallets, { [sf.id]: added.id, [alpha.id]: aSol.id });
+  // A client's wallet cannot be chosen.
+  await assert.rejects(inv.choosePrimaryWallet(sales.rows[0].walletId!), /Assign this wallet to an Our Company/u);
+  // The chosen wallet removed: back to the network rule.
+  await inv.deleteWallet(added.id);
+  const [r1, r2] = await printed(sf);
+  assert.ok(r1.includes(OWN_TRX) && r2.includes(OWN_SOL));
 });

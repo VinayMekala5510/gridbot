@@ -53,6 +53,8 @@ const nameKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/gu, "")
 const DEFAULT_WALLET = { label: "SOL", address: "2wPsp7inpsyccpBu1i2tfvb5wUuMFYUC6VPtk22xQ97d" };
 /** The default SOL wallet is STRING FINTECH HK LTD.'s receiving wallet: assigned to it once (a later change stays). */
 const DEFAULT_WALLET_OWNER_SETTING = "invoice.defaultWalletOwner";
+/** Our Company id → the wallet chosen for it in Payment wallets (added, edited or selected last): it prints first. */
+const PRIMARY_WALLETS_SETTING = "invoice.primaryWallets";
 
 const MAX_ROWS = 500;
 const MAX_LOGO_BYTES = 1_000_000;
@@ -134,6 +136,7 @@ export class InvoiceService {
         company: await this.store.listInvoiceParties("company"),
       },
       wallets: await this.store.listInvoiceWallets(),
+      primaryWallets: await this.primaryWallets(),
       counters: { from: await this.counters("from"), to: await this.counters("to") },
       descriptions: await this.store.listInvoiceDescriptions(),
       lineDefault: await this.lineDefault(),
@@ -419,7 +422,32 @@ export class InvoiceService {
     if (!label || !address) throw new InvoiceError("Wallet label and address are required");
     if (w.id && !(await this.store.listInvoiceWallets()).some(x => x.id === w.id)) throw new InvoiceError("Wallet not found");
     if (w.partyId != null) await this.party(w.partyId, "sender", "Our Company");
-    return this.store.saveInvoiceWallet({ id: w.id, label, address, partyId: w.partyId });
+    const saved = await this.store.saveInvoiceWallet({ id: w.id, label, address, partyId: w.partyId });
+    // Added or edited in Payment wallets: it becomes the wallet printed on that company's invoices.
+    if (saved.partyId != null) await this.setPrimary(saved.partyId, saved.id);
+    return saved;
+  }
+
+  /** Selected in Payment wallets: from now on printed on all invoices of the company that owns it. */
+  async choosePrimaryWallet(id: number) {
+    const w = (await this.store.listInvoiceWallets()).find(x => x.id === id);
+    if (!w) throw new InvoiceError("Wallet not found");
+    if (w.partyId == null) throw new InvoiceError("Assign this wallet to an Our Company first (Edit → Company)");
+    await this.setPrimary(w.partyId, w.id);
+    return w;
+  }
+
+  private async primaryWallets(): Promise<Record<number, number>> {
+    try {
+      const raw = JSON.parse((await this.store.getSetting(PRIMARY_WALLETS_SETTING)) ?? "{}") as Record<string, number>;
+      return Object.fromEntries(Object.entries(raw).filter(([k, v]) => Number(k) > 0 && Number(v) > 0).map(([k, v]) => [Number(k), Number(v)]));
+    } catch {
+      return {};
+    }
+  }
+
+  private async setPrimary(partyId: number, walletId: number) {
+    await this.store.setSetting(PRIMARY_WALLETS_SETTING, JSON.stringify({ ...(await this.primaryWallets()), [partyId]: walletId }));
   }
 
   async deleteWallet(id: number): Promise<void> {
@@ -650,6 +678,7 @@ export class InvoiceService {
     const fallback = await this.party(input.clientId, "client", "Bill To");
     const clients = new Map((await this.store.listInvoiceParties("client")).map(c => [c.id, c]));
     const wallets = await this.store.listInvoiceWallets();
+    const primary = await this.primaryWallets();
     const rows = this.checkRows(input.rows);
     const prepared = rows.map((r, i) => {
       const n = `Row ${i + 1}`;
@@ -669,7 +698,7 @@ export class InvoiceService {
       if (!sender) throw new InvoiceError(`${n}: the selected Our Company no longer exists`);
       // Wallet Details: the Our Company's own receiving wallet when it has one (the client pays it); the row's
       // (payments file) wallet still decides the Bill To client and is the one remembered below.
-      const printed = receivingWallet(wallets, sender.id, wallet ?? null);
+      const printed = receivingWallet(wallets, sender.id, wallet ?? null, primary[sender.id]);
       const remembered = multi ? r.lines!.slice(1).map((l, j) => ({ wallet: l.wallet, text: texts[j + 1] })) : [];
       // Line 1 changed by hand: kept for this wallet (list / default texts are not, so a wallet's invoices keep varying).
       const firstWallet = (multi ? r.lines![0].wallet : undefined) ?? wallet?.address;
