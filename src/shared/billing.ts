@@ -8,7 +8,13 @@ export type BillingField = "name" | "age" | "sex" | "date";
 export const BILLING_FIELDS: { key: BillingField; label: string }[] = [
   { key: "name", label: "Name" }, { key: "age", label: "Age" }, { key: "sex", label: "Sex" }, { key: "date", label: "Date" },
 ];
-export type BillingFont = "sans" | "serif";
+/** sans / serif are system fonts; vinay is the bundled Vinayfont; custom is the font uploaded in the BILLING tab. */
+export type BillingFont = "sans" | "serif" | "vinay" | "custom";
+export const BILLING_FONTS: { id: BillingFont; label: string }[] = [
+  { id: "sans", label: "Sans" }, { id: "serif", label: "Serif" }, { id: "vinay", label: "Vinayfont" }, { id: "custom", label: "Custom font" },
+];
+/** The bundled font file (public/fonts). */
+export const VINAYFONT_URL = "/fonts/Vinayfont-Regular.ttf";
 export interface BillingPositions extends Record<BillingField, TextSpot> {
   items: ItemsSpot;
   color: string;
@@ -16,12 +22,15 @@ export interface BillingPositions extends Record<BillingField, TextSpot> {
 }
 
 export interface BillingItem { name: string; dose: string }
+export interface BillingFontInfo { fileName: string; updatedAt: number }
 export interface BillingLayoutInfo { fileName: string; mime: string; width: number; height: number; updatedAt: number }
 export interface BillingSetup {
   layout: BillingLayoutInfo | null;
   positions: BillingPositions;
   items: BillingItem[];
   itemsFile: string | null;
+  /** The uploaded custom font, if any. */
+  font: BillingFontInfo | null;
 }
 /** What the user fills in for one bill. */
 export interface BillDraft { name: string; age: string; sex: string; date: string; lines: BillingItem[] }
@@ -30,7 +39,7 @@ export interface BillDraft { name: string; age: string; sex: string; date: strin
 export const SCHEDULES = ["1-0-1", "0-0-1", "1-1-1", "0-1-0", "1-0-0", "0-0", "0-", "-0"] as const;
 
 export const INK_COLORS: { id: string; label: string }[] = [
-  { id: "#1a3d9e", label: "Blue" }, { id: "#111111", label: "Black" },
+  { id: "#1b3f8b", label: "Blue" }, { id: "#111111", label: "Black" },
 ];
 
 /** Default spots: the Name / Age / Sex / Date dotted line near the top of an A4 slip, items below it. */
@@ -40,7 +49,7 @@ export const DEFAULT_POSITIONS: BillingPositions = {
   sex: { x: 0.728, y: 0.2395, size: 0.019 },
   date: { x: 0.826, y: 0.2395, size: 0.0165 },
   items: { x: 0.125, y: 0.315, size: 0.02, lineGap: 0.042, doseSize: 0.016, numbered: true },
-  color: "#1a3d9e",
+  color: "#1b3f8b",
   font: "sans",
 };
 
@@ -50,6 +59,13 @@ const clamp = (v: unknown, min: number, max: number, fallback: number) =>
 function spot(v: unknown, d: TextSpot): TextSpot {
   const o = (v ?? {}) as Partial<TextSpot>;
   return { x: clamp(o.x, 0, 1, d.x), y: clamp(o.y, 0, 1, d.y), size: clamp(o.size, 0.005, 0.08, d.size) };
+}
+
+/** The previous Blue (#1a3d9e) became #1b3f8b; any other #rrggbb is kept. */
+function inkColor(v: unknown): string {
+  if (typeof v !== "string" || !/^#[0-9a-f]{6}$/iu.test(v)) return DEFAULT_POSITIONS.color;
+  const c = v.toLowerCase();
+  return c === "#1a3d9e" ? "#1b3f8b" : c;
 }
 
 /** Saved positions with every value in range (missing or broken values fall back to the defaults). */
@@ -65,8 +81,8 @@ export function cleanPositions(v: unknown): BillingPositions {
       doseSize: clamp(items.doseSize, 0.005, 0.08, d.items.doseSize),
       numbered: typeof items.numbered === "boolean" ? items.numbered : d.items.numbered,
     },
-    color: typeof o.color === "string" && /^#[0-9a-f]{6}$/iu.test(o.color) ? o.color.toLowerCase() : d.color,
-    font: o.font === "serif" ? "serif" : "sans",
+    color: inkColor(o.color),
+    font: BILLING_FONTS.some(f => f.id === o.font) ? o.font as BillingFont : d.font,
   };
 }
 

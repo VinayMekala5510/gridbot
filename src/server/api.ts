@@ -426,6 +426,17 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
           return send(res, 200, await bill.saveLayout(body.fileName, body.data)), true;
         }
         if (method === "DELETE" && path === "/api/billing/layout") return send(res, 200, await bill.removeLayout()), true;
+        if (method === "GET" && path === "/api/billing/font") {
+          const font = await bill.fontFile();
+          if (!font) return send(res, 404, { error: "No custom font uploaded" }), true;
+          res.writeHead(200, { "content-type": font.mime, "cache-control": "private, max-age=31536000, immutable", "content-length": String(font.data.length) });
+          return res.end(font.data), true;
+        }
+        if (method === "POST" && path === "/api/billing/font") {
+          const body = parse(billingUploadSchema, await readJson(req, INVOICE_BODY));
+          return send(res, 200, await bill.saveFont(body.fileName, body.data)), true;
+        }
+        if (method === "DELETE" && path === "/api/billing/font") return send(res, 200, await bill.removeFont()), true;
         if (method === "POST" && path === "/api/billing/positions") {
           const body = (await readJson(req)) as { positions?: unknown };
           return send(res, 200, { positions: await bill.savePositions(body.positions) }), true;

@@ -2,9 +2,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import {
-  BILLING_FIELDS, DEFAULT_POSITIONS, INK_COLORS, SCHEDULES, billOps, itemsThatFit, jpegToPdf,
+  BILLING_FIELDS, BILLING_FONTS, DEFAULT_POSITIONS, INK_COLORS, SCHEDULES, VINAYFONT_URL, billOps, itemsThatFit, jpegToPdf,
 } from "@/shared/billing";
-import type { BillDraft, BillingField, BillingItem, BillingPositions, BillingSetup, DrawOp } from "@/shared/billing";
+import type { BillDraft, BillingField, BillingFont, BillingItem, BillingPositions, BillingSetup, DrawOp } from "@/shared/billing";
 import { api } from "../lib/client";
 import { Card, Field } from "./ui";
 
@@ -17,7 +17,52 @@ const MAX_UPLOAD = 18 * 1024 * 1024;
 const OUTPUT_WIDTH = 2480;
 /** How far text sits above its dotted line, as a share of the font size. */
 const LIFT = 0.2;
-const FONTS = { sans: "Arial, Helvetica, sans-serif", serif: "Georgia, \"Times New Roman\", serif" } as const;
+const SANS = "Arial, Helvetica, sans-serif";
+const SERIF = "Georgia, \"Times New Roman\", serif";
+const MAX_FONT_UPLOAD = 5 * 1024 * 1024;
+/** How the canvas draws text: a CSS font stack, and whether to use bold weights (not for single-weight font files). */
+interface Face { stack: string; weights: boolean; scale: number; drop: number }
+const PLAIN = { scale: 1, drop: 0 };
+
+/**
+ * Font files (Calligraphr exports especially) draw letters at very different heights, often floating above the
+ * baseline. This measures the capital H: scale makes it as tall as in Sans, drop (a share of the font size) moves
+ * its bottom back onto the baseline.
+ */
+function fontFit(family: string): { scale: number; drop: number } {
+  const ctx = document.createElement("canvas").getContext("2d");
+  if (!ctx) return PLAIN;
+  const box = (stack: string) => {
+    ctx.font = `400 100px ${stack}`;
+    const m = ctx.measureText("H");
+    return { top: m.actualBoundingBoxAscent, bottom: -m.actualBoundingBoxDescent };
+  };
+  const mine = box(`"${family}", ${SANS}`);
+  const ref = box(SANS);
+  const ink = mine.top - mine.bottom;
+  if (!(ink > 1) || !(ref.top - ref.bottom > 1)) return PLAIN;
+  const scale = Math.min(5, Math.max(0.4, (ref.top - ref.bottom) / ink));
+  return { scale, drop: Math.min(0.5, Math.max(-0.5, mine.bottom / 100)) };
+}
+
+/** A font file to load before drawing (Vinayfont or the uploaded custom font), or null for the system fonts. */
+function fontSource(font: BillingFont, setup: BillingSetup | null): { family: string; url: string } | null {
+  if (font === "vinay") return { family: "Vinayfont", url: VINAYFONT_URL };
+  if (font === "custom" && setup?.font) return { family: `BillingCustom${setup.font.updatedAt}`, url: `/api/billing/font?v=${setup.font.updatedAt}` };
+  return null;
+}
+
+const fontLoads = new Map<string, Promise<void>>();
+/** Loads a font file once and registers it with the page, so canvas text can use it. */
+function loadFont(family: string, url: string): Promise<void> {
+  let p = fontLoads.get(url);
+  if (!p) {
+    p = new FontFace(family, `url(${url})`).load().then(face => { document.fonts.add(face); });
+    p.catch(() => fontLoads.delete(url));
+    fontLoads.set(url, p);
+  }
+  return p;
+}
 
 const today = () => {
   const d = new Date();
@@ -50,7 +95,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 }
 
 /** Draws the layout and the printed text onto a canvas `scale` times the layout's size. */
-function drawBill(canvas: HTMLCanvasElement, img: HTMLImageElement, pos: BillingPositions, ops: DrawOp[], scale: number) {
+function drawBill(canvas: HTMLCanvasElement, img: HTMLImageElement, pos: BillingPositions, ops: DrawOp[], scale: number, face: Face) {
   const W = Math.round(img.naturalWidth * scale);
   const H = Math.round(img.naturalHeight * scale);
   if (canvas.width !== W) canvas.width = W;
@@ -64,9 +109,11 @@ function drawBill(canvas: HTMLCanvasElement, img: HTMLImageElement, pos: Billing
   ctx.fillStyle = pos.color;
   ctx.textBaseline = "alphabetic";
   for (const op of ops) {
-    ctx.font = `${op.field === "dose" ? 500 : 600} ${Math.max(1, op.size * W)}px ${FONTS[pos.font]}`;
+    const weight = face.weights ? (op.field === "dose" ? 500 : 600) : 400;
+    const px = Math.max(1, op.size * W * face.scale);
+    ctx.font = `${weight} ${px}px ${face.stack}`;
     // The spot is the dotted line; the text sits just above it.
-    ctx.fillText(op.text, op.x * W, op.y * H - op.size * W * LIFT);
+    ctx.fillText(op.text, op.x * W, op.y * H - op.size * W * LIFT + px * face.drop);
   }
 }
 
@@ -122,11 +169,28 @@ export function Billing({ notify }: { notify: Notify }) {
   }, [adjust, draft]);
   const ops = useMemo(() => billOps(pos, shown), [pos, shown]);
 
+  // Font files load before the canvas uses them; until then the preview shows Sans.
+  const source = fontSource(pos.font, setup);
+  const [readyFamily, setReadyFamily] = useState<string | null>(null);
+  useEffect(() => {
+    if (!source) return;
+    let live = true;
+    loadFont(source.family, source.url).then(
+      () => { if (live) setReadyFamily(source.family); },
+      () => { if (live) notify("error", `Could not load the font ${source.family === "Vinayfont" ? "Vinayfont" : setup?.font?.fileName ?? ""}`); },
+    );
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source?.family, source?.url, notify]);
+  const faceFor = (family: string | null): Face =>
+    family ? { stack: `"${family}", ${SANS}`, weights: false, ...fontFit(family) } : { stack: pos.font === "serif" ? SERIF : SANS, weights: true, ...PLAIN };
+  const face = faceFor(source && readyFamily === source.family ? source.family : null);
+
   useEffect(() => {
     if (!img || !canvasRef.current) return;
-    const id = requestAnimationFrame(() => { if (canvasRef.current) drawBill(canvasRef.current, img, pos, ops, 1); });
+    const id = requestAnimationFrame(() => { if (canvasRef.current) drawBill(canvasRef.current, img, pos, ops, 1, face); });
     return () => cancelAnimationFrame(id);
-  }, [img, pos, ops]);
+  }, [img, pos, ops, face.stack, face.weights, face.scale, face.drop]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saved = setup?.positions;
   const dirty = !!saved && JSON.stringify(saved) !== JSON.stringify(pos);
@@ -180,6 +244,30 @@ export function Billing({ notify }: { notify: Notify }) {
     if (!window.confirm("Remove the items list? Items already on this bill stay.")) return;
     setBusy("items");
     try { await api("/api/billing/items", "DELETE"); await load(); } catch (err) { notify("error", (err as Error).message); } finally { setBusy(null); }
+  }
+
+  async function uploadFont(file: File | undefined) {
+    if (!file) return;
+    if (!/\.(ttf|otf)$/iu.test(file.name)) return notify("error", "Upload the font as a .ttf or .otf file");
+    if (file.size > MAX_FONT_UPLOAD) return notify("error", "The font file is larger than 5 MB");
+    setBusy("font");
+    try {
+      const s = await api<BillingSetup>("/api/billing/font", "POST", { fileName: file.name, data: await readFile(file) });
+      setSetup(s);
+      setPos(p => ({ ...p, font: "custom" }));
+      notify("ok", `Font ${file.name} saved and selected — click Save positions to keep it as the default.`);
+    } catch (err) { notify("error", (err as Error).message); } finally { setBusy(null); }
+  }
+
+  async function removeFont() {
+    if (!window.confirm("Remove the custom font? Bills that used it switch to Sans.")) return;
+    setBusy("font");
+    try {
+      const s = await api<BillingSetup>("/api/billing/font", "DELETE");
+      setSetup(s);
+      // An unsaved Custom choice goes back to the saved font (Sans if that was Custom too).
+      setPos(p => (p.font === "custom" ? { ...p, font: s.positions.font } : p));
+    } catch (err) { notify("error", (err as Error).message); } finally { setBusy(null); }
   }
 
   async function savePositions() {
@@ -265,7 +353,9 @@ export function Billing({ notify }: { notify: Notify }) {
     if (!img) throw new Error("Upload a layout first");
     const canvas = document.createElement("canvas");
     const scale = Math.min(3, Math.max(1, OUTPUT_WIDTH / img.naturalWidth));
-    drawBill(canvas, img, pos, billOps(pos, draft), scale);
+    // Downloads always wait for the chosen font file.
+    if (source) await loadFont(source.family, source.url);
+    drawBill(canvas, img, pos, billOps(pos, draft), scale, faceFor(source?.family ?? null));
     return canvas;
   }
   const fileBase = () => `bill-${safeName(draft.name)}-${draft.date || today()}`;
@@ -343,6 +433,24 @@ export function Billing({ notify }: { notify: Notify }) {
             <a className="btn ghost small file-btn" href="/api/billing/sample-items.xlsx">Sample Excel</a>
           </div>
         </Card>
+
+        <Card title="Custom font" icon="Aa">
+          <p className="hint">Optional: upload a <b>.ttf</b> or <b>.otf</b> font to print bills in it (pick <b>Custom</b> under Font in the preview, then Save positions to keep it). Replace it any time; Vinayfont is always available too.</p>
+          <div className="inline wrap">
+            {setup?.font ? (
+              <span className="file-chip">
+                <span className="file-chip-icon" aria-hidden="true">🔤</span>
+                <span className="file-chip-name" title={setup.font.fileName}>{setup.font.fileName}</span>
+                <button type="button" className="file-chip-x" title="Remove custom font" aria-label="Remove custom font" disabled={!!busy} onClick={() => void removeFont()}>×</button>
+              </span>
+            ) : null}
+            <label className={`btn ${setup?.font ? "ghost small" : "secondary"} file-btn${busy ? " disabled" : ""}`}>
+              {busy === "font" ? "Uploading…" : setup?.font ? "Replace" : "Upload custom font (.TTF / .OTF)"}
+              <input type="file" accept=".ttf,.otf,font/ttf,font/otf" hidden disabled={!!busy}
+                onChange={e => { void uploadFont(e.target.files?.[0]); e.target.value = ""; }} />
+            </label>
+          </div>
+        </Card>
       </div>
 
       <div className="billing-work">
@@ -413,8 +521,10 @@ export function Billing({ notify }: { notify: Notify }) {
               </select>
             </label>
             <label className="billing-opt">Font
-              <select value={pos.font} onChange={e => setPos(p => ({ ...p, font: e.target.value === "serif" ? "serif" : "sans" }))}>
-                <option value="sans">Sans</option><option value="serif">Serif</option>
+              <select value={pos.font} onChange={e => setPos(p => ({ ...p, font: e.target.value as BillingFont }))}>
+                {BILLING_FONTS.filter(f => f.id !== "custom" || setup?.font || pos.font === "custom").map(f => (
+                  <option key={f.id} value={f.id} disabled={f.id === "custom" && !setup?.font}>{f.id === "custom" && setup?.font ? `Custom (${setup.font.fileName})` : f.label}</option>
+                ))}
               </select>
             </label>
           </div>

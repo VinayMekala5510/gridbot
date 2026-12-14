@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { deflateSync } from "node:zlib";
 import { billOps, cleanPositions, DEFAULT_POSITIONS, itemsFromRows, itemsThatFit, jpegToPdf, printDate } from "../src/shared/billing";
-import { BillingError, BillingService, imageSize } from "../src/server/billing/service";
+import { BillingError, BillingService, fontType, imageSize } from "../src/server/billing/service";
+import { readFileSync } from "node:fs";
 import { writeXlsx } from "../src/server/invoices/sheet";
 import { MemoryStore } from "../src/server/store/memory";
 
@@ -113,4 +114,30 @@ test("billing: layout, positions and items are saved, replaced and removed", asy
   assert.equal(s.itemsFile, null);
   assert.deepEqual(s.items, []);
   assert.ok((await svc.sampleItems()).length > 100);
+});
+
+test("billing: fonts — Vinayfont and Custom are kept, the old Blue moves to #1b3f8b", () => {
+  assert.equal(cleanPositions({ font: "vinay" }).font, "vinay");
+  assert.equal(cleanPositions({ font: "custom" }).font, "custom");
+  assert.equal(cleanPositions({ font: "comic" }).font, "sans");
+  assert.equal(cleanPositions({ color: "#1A3D9E" }).color, "#1b3f8b");
+  assert.equal(DEFAULT_POSITIONS.color, "#1b3f8b");
+  assert.equal(fontType(readFileSync("public/fonts/Vinayfont-Regular.ttf")), "font/ttf");
+  assert.equal(fontType(Buffer.from("OTTO\0\0\0\0\0\0\0\0")), "font/otf");
+  assert.equal(fontType(Buffer.from("not a font at all")), null);
+});
+
+test("billing: the custom font is saved, replaced and removed (Custom falls back to Sans)", async () => {
+  const svc = new BillingService(new MemoryStore());
+  const ttf = readFileSync("public/fonts/Vinayfont-Regular.ttf");
+  assert.equal((await svc.setup()).font, null);
+  await assert.rejects(svc.saveFont("x.ttf", Buffer.from("hello world, not a font").toString("base64")), BillingError);
+  const s = await svc.saveFont("Mine.ttf", `data:font/ttf;base64,${ttf.toString("base64")}`);
+  assert.equal(s.font?.fileName, "Mine.ttf");
+  assert.deepEqual((await svc.fontFile())?.data, ttf);
+  await svc.savePositions({ ...(await svc.positions()), font: "custom" });
+  const after = await svc.removeFont();
+  assert.equal(after.font, null);
+  assert.equal(after.positions.font, "sans");
+  assert.equal(await svc.fontFile(), null);
 });

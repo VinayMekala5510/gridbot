@@ -8,6 +8,16 @@ export class BillingError extends Error {}
 const POSITIONS = "billing.positions";
 /** Largest layout image (the browser turns PDFs into PNG before upload). */
 const MAX_LAYOUT = 15 * 1024 * 1024;
+const MAX_FONT = 5 * 1024 * 1024;
+
+/** "font/ttf" or "font/otf" when the bytes start like a TrueType / OpenType font, else null. */
+export function fontType(data: Buffer): "font/ttf" | "font/otf" | null {
+  if (data.length < 12) return null;
+  const tag = data.readUInt32BE(0);
+  if (tag === 0x00010000 || data.toString("latin1", 0, 4) === "true") return "font/ttf";
+  if (data.toString("latin1", 0, 4) === "OTTO") return "font/otf";
+  return null;
+}
 
 /** Width and height of a PNG or JPEG, or null when the bytes are neither. */
 export function imageSize(data: Buffer): { mime: string; width: number; height: number } | null {
@@ -51,11 +61,14 @@ export class BillingService {
   }
 
   async setup(): Promise<BillingSetup> {
-    const [layout, positions, items] = await Promise.all([this.store.getBillingFile("layout"), this.positions(), this.items()]);
+    const [layout, positions, items, font] = await Promise.all([
+      this.store.getBillingFile("layout"), this.positions(), this.items(), this.store.getBillingFile("font"),
+    ]);
     const size = layout ? imageSize(layout.data) : null;
     return {
       layout: layout && size ? { fileName: layout.fileName, mime: size.mime, width: size.width, height: size.height, updatedAt: layout.updatedAt } : null,
       positions, items: items.items, itemsFile: items.fileName,
+      font: font ? { fileName: font.fileName, updatedAt: font.updatedAt } : null,
     };
   }
 
@@ -77,6 +90,29 @@ export class BillingService {
 
   async removeLayout(): Promise<BillingSetup> {
     await this.store.saveBillingFile("layout", null);
+    return this.setup();
+  }
+
+  async fontFile(): Promise<{ mime: string; data: Buffer } | null> {
+    const f = await this.store.getBillingFile("font");
+    return f ? { mime: f.mime, data: f.data } : null;
+  }
+
+  /** Saves (replaces) the custom font — a .ttf or .otf file. */
+  async saveFont(fileName: string, data: string): Promise<BillingSetup> {
+    const bytes = decode(data);
+    if (bytes.length > MAX_FONT) throw new BillingError("The font file is larger than 5 MB");
+    const mime = fontType(bytes);
+    if (!mime) throw new BillingError("Upload the font as a .ttf or .otf file");
+    await this.store.saveBillingFile("font", { fileName: fileName.slice(0, 200) || "font", mime, data: bytes });
+    return this.setup();
+  }
+
+  /** Removes the custom font; saved positions that used it go back to Sans. */
+  async removeFont(): Promise<BillingSetup> {
+    await this.store.saveBillingFile("font", null);
+    const p = await this.positions();
+    if (p.font === "custom") await this.savePositions({ ...p, font: "sans" });
     return this.setup();
   }
 
