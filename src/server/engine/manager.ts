@@ -14,6 +14,7 @@ import { GridBot, MAX_OPEN_PER_SIDE, basketView, message } from "./grid";
 import { AlertMonitor } from "../alerts";
 import { TelegramNotifier, alertMessage, botStoppedMessage } from "../telegram";
 import { InvoiceService } from "../invoices/service";
+import { BillingService } from "../billing/service";
 
 export class UserError extends Error {}
 
@@ -46,9 +47,12 @@ export class BotManager {
   readonly telegram: TelegramNotifier;
   /** Invoices page (FROM invoices and TO daily records). */
   readonly invoices: InvoiceService;
+  /** BILLING page (printed bills on an uploaded layout). */
+  readonly billing: BillingService;
 
   constructor(private readonly store: Store, private readonly opts: ManagerOptions = {}) {
     this.invoices = new InvoiceService(store);
+    this.billing = new BillingService(store);
     this.alerts = new AlertMonitor(store);
     this.telegram = new TelegramNotifier(store);
     this.alerts.onTrigger = async (a, side, price) => {

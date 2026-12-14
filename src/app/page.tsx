@@ -7,6 +7,7 @@ import { AccountSettings } from "./components/AccountSettings";
 import { BotParameters } from "./components/BotParameters";
 import { PriceAlerts } from "./components/PriceAlerts";
 import { Invoices } from "./components/Invoices";
+import { Billing } from "./components/Billing";
 import { HeaderBrand } from "./components/Brand";
 import { BotTile, botTag } from "./components/BotTile";
 import { ThemeToggle } from "./components/ThemeToggle";
@@ -14,13 +15,14 @@ import { api, fmtPnl, pnlClass } from "./lib/client";
 
 type Toast = { id: number; kind: "ok" | "error"; text: string };
 type Filter = "all" | "active" | "stopped";
-type View = "dashboard" | "accounts" | "new-bot" | "alerts" | "invoices";
+type View = "dashboard" | "accounts" | "new-bot" | "alerts" | "invoices" | "billing";
 const VIEWS: { id: View; label: string; icon: string }[] = [
   { id: "dashboard", label: "Dashboard", icon: "▦" },
   { id: "accounts", label: "Account Settings", icon: "⚿" },
   { id: "new-bot", label: "Bot Parameters", icon: "＋" },
   { id: "alerts", label: "Price Alerts", icon: "⚑" },
   { id: "invoices", label: "INVOICE BUILDER", icon: "▤" },
+  { id: "billing", label: "BILLING", icon: "✎" },
 ];
 const ACTIVE_KEY = "gridbot.activeAccount";
 
@@ -176,6 +178,7 @@ export default function Dashboard() {
           )}
           {view === "alerts" && <PriceAlerts alerts={snap?.alerts ?? []} now={snap?.serverTime ?? Date.now()} notify={notify} />}
           {view === "invoices" && <Invoices notify={notify} />}
+          {view === "billing" && <Billing notify={notify} />}
           {view === "new-bot" && (
             <BotParameters accounts={snap?.accounts ?? []} activeAccountId={activeAccountId} notify={notify} onCreated={() => go("dashboard")} />
           )}

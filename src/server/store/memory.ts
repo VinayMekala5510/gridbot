@@ -4,7 +4,7 @@ import type {
   DocLayout, InvoiceDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceWallet, WalletDescription, WalletLink,
 } from "../../shared/invoices";
 import type {
-  AccountRecord, AlertRecord, BasketPatch, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
+  AccountRecord, AlertRecord, BasketPatch, BillingFile, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
   OrderPatch, OrderRecord, RoundtripRecord, Store,
 } from "./types";
 
@@ -214,6 +214,11 @@ export class MemoryStore implements Store {
   }
   async insertEvent(e: EventRecord) { this.events.push({ ...e }); }
   alerts: (AlertRecord & { deleted?: boolean })[] = [];
+  billingFiles = new Map<string, BillingFile>();
+  async getBillingFile(name: string) { return this.billingFiles.get(name) ?? null; }
+  async saveBillingFile(name: string, file: Omit<BillingFile, "updatedAt"> | null) {
+    if (file) this.billingFiles.set(name, { ...file, updatedAt: Date.now() }); else this.billingFiles.delete(name);
+  }
   settings = new Map<string, string>();
   async getSetting(name: string) { return this.settings.get(name) ?? null; }
   async setSetting(name: string, value: string | null) { if (value === null) this.settings.delete(name); else this.settings.set(name, value); }

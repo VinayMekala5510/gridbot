@@ -9,6 +9,7 @@ import { AlertError } from "./alerts";
 import { TelegramError } from "./telegram";
 import { BotManager, UserError } from "./engine/manager";
 import { InvoiceError } from "./invoices/service";
+import { BillingError } from "./billing/service";
 import { message } from "./engine/grid";
 
 const MAX_BODY = 32 * 1024;
@@ -143,6 +144,8 @@ const uploadSchema = z.object({
   firstNumber: z.string().max(80).default(""), description: z.string().max(500).default(""),
   vendorId: z.number().int().positive().nullable().default(null),
 });
+
+const billingUploadSchema = z.object({ fileName: z.string().max(200).default(""), data: z.string().min(1).max(INVOICE_BODY) });
 
 async function readJson(req: IncomingMessage, max = MAX_BODY): Promise<unknown> {
   let size = 0;
@@ -404,6 +407,39 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
         }
       } catch (err) {
         if (err instanceof InvoiceError) throw new UserError(err.message);
+        throw err;
+      }
+    }
+
+    if (path === "/api/billing" || path.startsWith("/api/billing/")) {
+      const bill = manager.billing;
+      try {
+        if (method === "GET" && path === "/api/billing/setup") return send(res, 200, await bill.setup()), true;
+        if (method === "GET" && path === "/api/billing/layout") {
+          const img = await bill.layoutImage();
+          if (!img) return send(res, 404, { error: "No layout uploaded" }), true;
+          res.writeHead(200, { "content-type": img.mime, "cache-control": "private, max-age=31536000, immutable", "content-length": String(img.data.length) });
+          return res.end(img.data), true;
+        }
+        if (method === "POST" && path === "/api/billing/layout") {
+          const body = parse(billingUploadSchema, await readJson(req, INVOICE_BODY));
+          return send(res, 200, await bill.saveLayout(body.fileName, body.data)), true;
+        }
+        if (method === "DELETE" && path === "/api/billing/layout") return send(res, 200, await bill.removeLayout()), true;
+        if (method === "POST" && path === "/api/billing/positions") {
+          const body = (await readJson(req)) as { positions?: unknown };
+          return send(res, 200, { positions: await bill.savePositions(body.positions) }), true;
+        }
+        if (method === "POST" && path === "/api/billing/items") {
+          const body = parse(billingUploadSchema, await readJson(req, INVOICE_BODY));
+          return send(res, 200, await bill.importItems(body.fileName, body.data)), true;
+        }
+        if (method === "DELETE" && path === "/api/billing/items") return await bill.clearItems(), send(res, 200, { ok: true }), true;
+        if (method === "GET" && path === "/api/billing/sample-items.xlsx") {
+          return sendFile(res, "billing-items-sample.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", await bill.sampleItems()), true;
+        }
+      } catch (err) {
+        if (err instanceof BillingError) throw new UserError(err.message);
         throw err;
       }
     }

@@ -4,7 +4,7 @@ import type { BotConfig, BotStatus, OrderStatus, RecoveryLot } from "../../share
 import { isDocLayout } from "../../shared/invoices";
 import type { DocLayout, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, WalletDescription, WalletLink } from "../../shared/invoices";
 import type {
-  AccountRecord, AlertRecord, BasketPatch, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
+  AccountRecord, AlertRecord, BasketPatch, BillingFile, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
   OrderPatch, OrderRecord, RoundtripRecord, Store,
 } from "./types";
 
@@ -194,6 +194,13 @@ const SCHEMA = [
     party_id INT PRIMARY KEY,
     file_name VARCHAR(200) NOT NULL,
     docx LONGBLOB NOT NULL,
+    updated_at DATETIME(3) NOT NULL
+  ) ENGINE=InnoDB`,
+  `CREATE TABLE IF NOT EXISTS billing_files (
+    name VARCHAR(40) PRIMARY KEY,
+    file_name VARCHAR(200) NOT NULL,
+    mime VARCHAR(100) NOT NULL,
+    data LONGBLOB NOT NULL,
     updated_at DATETIME(3) NOT NULL
   ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS app_settings (
@@ -710,6 +717,21 @@ export class MysqlStore implements Store {
   async listInvoiceFiles(batchId: string) {
     const [rows] = await this.pool.execute<Row[]>("SELECT file_name, docx FROM invoices WHERE batch_id = ? ORDER BY id", [batchId]);
     return rows.map(r => ({ fileName: String(r.file_name), docx: r.docx as Buffer }));
+  }
+
+  async getBillingFile(name: string) {
+    const [rows] = await this.pool.execute<Row[]>("SELECT file_name, mime, data, updated_at FROM billing_files WHERE name = ?", [name]);
+    const r = rows[0];
+    return r ? { fileName: String(r.file_name), mime: String(r.mime), data: r.data as Buffer, updatedAt: ms(r.updated_at) } : null;
+  }
+  async saveBillingFile(name: string, file: Omit<BillingFile, "updatedAt"> | null) {
+    if (!file) {
+      await this.pool.execute("DELETE FROM billing_files WHERE name = ?", [name]);
+      return;
+    }
+    await this.pool.execute(
+      "INSERT INTO billing_files (name, file_name, mime, data, updated_at) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE file_name = VALUES(file_name), mime = VALUES(mime), data = VALUES(data), updated_at = VALUES(updated_at)",
+      [name, file.fileName, file.mime, file.data, new Date()]);
   }
 
   async getSetting(name: string) {
