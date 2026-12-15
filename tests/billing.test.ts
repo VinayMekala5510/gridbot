@@ -173,3 +173,36 @@ test("billing: WebP layouts (lossy, lossless and with transparency) are measured
   assert.deepEqual([s.layout?.mime, s.layout?.width, s.layout?.height], ["image/webp", 321, 207]);
   await assert.rejects(svc.saveLayout("x.jpg", Buffer.from("RIFF0000WEBPJUNK0000000000000000").toString("base64")), BillingError);
 });
+
+test("billing: layouts the browser can't open (AVIF, TIFF, GIF) are converted to an upright JPEG", async () => {
+  const sharp = (await import("sharp")).default;
+  const page = sharp({ create: { width: 600, height: 400, channels: 3, background: "#ffffff" } });
+  const svc = new BillingService(new MemoryStore());
+  for (const [name, buf] of [
+    ["photo.avif", await page.clone().avif().toBuffer()],
+    ["scan.TIFF", await page.clone().tiff().toBuffer()],
+    ["image.jpg", await page.clone().gif().toBuffer()], // a GIF with a .jpg name
+  ] as const) {
+    const s = await svc.saveLayout(name, buf.toString("base64"));
+    assert.deepEqual([s.layout?.fileName, s.layout?.mime, s.layout?.width, s.layout?.height], [name, "image/jpeg", 600, 400], name);
+  }
+  // A sideways phone photo (EXIF orientation 6) is stored upright.
+  const sideways = await page.clone().tiff().withMetadata({ orientation: 6 }).toBuffer();
+  const up = await svc.saveLayout("phone.tif", sideways.toString("base64"));
+  assert.deepEqual([up.layout?.width, up.layout?.height], [400, 600]);
+  // Huge photos are scaled to 3508 px on the long side.
+  const big = await sharp({ create: { width: 5000, height: 3000, channels: 3, background: "#fff" } }).tiff({ compression: "lzw" }).toBuffer();
+  const b = await svc.saveLayout("big.tif", big.toString("base64"));
+  assert.deepEqual([b.layout?.width, b.layout?.height], [3508, 2105]);
+  // Not an image at all: a clear error, and the saved layout stays.
+  await assert.rejects(svc.saveLayout("image.jpg", Buffer.from("this is just text, not a picture").toString("base64")), /not an image the server can read/u);
+  assert.equal((await svc.setup()).layout?.fileName, "big.tif");
+});
+
+test("billing: HEIF containers are recognized by their brand", async () => {
+  const { isHeif } = await import("../src/server/billing/convert");
+  const box = (brand: string) => { const b = Buffer.alloc(24); b.writeUInt32BE(24, 0); b.write("ftyp", 4, "latin1"); b.write(brand, 8, "latin1"); b.write("mif1heic", 16, "latin1"); return b; };
+  assert.equal(isHeif(box("heic")), true);
+  assert.equal(isHeif(box("avif")), true);
+  assert.equal(isHeif(Buffer.from("RIFF0000WEBPVP8 ")), false);
+});

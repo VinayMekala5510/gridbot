@@ -86,7 +86,7 @@ function readFile(file: File): Promise<string> {
 }
 
 /** Layout file picker: images of any kind plus PDF (extensions listed for pickers that ignore MIME types). */
-const LAYOUT_ACCEPT = "image/*,.jpg,.jpeg,.jfif,.png,.webp,application/pdf,.pdf";
+const LAYOUT_ACCEPT = "image/*,.jpg,.jpeg,.jfif,.png,.webp,.heic,.heif,.avif,.tif,.tiff,.gif,application/pdf,.pdf";
 /** Longest side a layout photo is stored at (A4 at 300 dpi); bigger photos are scaled down. */
 const MAX_LAYOUT_SIDE = 3508;
 
@@ -104,7 +104,8 @@ async function imageForUpload(file: File): Promise<string> {
   try {
     bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
   } catch {
-    throw new Error(`Could not open ${file.name} as an image — upload a JPG, PNG, WebP or PDF`);
+    // The browser can't open it (iPhone HEIC, AVIF, TIFF, …): send the file as it is; the server converts it to JPEG.
+    return readFile(file);
   }
   try {
     const scale = Math.min(1, MAX_LAYOUT_SIDE / Math.max(bmp.width, bmp.height));
@@ -465,7 +466,7 @@ export function Billing({ notify }: { notify: Notify }) {
 
       <div className="billing-setup">
         <Card title="Layout" icon="▧">
-          <p className="hint">Your bill / slip design as JPG, PNG, WebP or PDF (page 1) — phone and WhatsApp photos work too. Replace it any time — the field positions carry over, so you only fine-tune them.</p>
+          <p className="hint">Your bill / slip design as JPG, PNG, WebP, HEIC or PDF (page 1) — phone, iPhone and WhatsApp photos are converted automatically. Replace it any time — the field positions carry over, so you only fine-tune them.</p>
           {setup?.layout ? (
             <div className="inline wrap">
               <span className="file-chip">

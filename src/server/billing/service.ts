@@ -2,6 +2,7 @@ import { cleanPositions, itemsFromRows } from "../../shared/billing";
 import type { BillingItem, BillingPositions, BillingSetup } from "../../shared/billing";
 import { readTable, SheetError, writeXlsx } from "../invoices/sheet";
 import type { Store } from "../store/types";
+import { ConvertError, convertToJpeg } from "./convert";
 
 export class BillingError extends Error {}
 
@@ -89,10 +90,18 @@ export class BillingService {
 
   /** Saves (replaces) the layout image. Positions are kept, so a new version of the layout starts where the old one was. */
   async saveLayout(fileName: string, data: string): Promise<BillingSetup> {
-    const bytes = decode(data);
+    let bytes = decode(data);
     if (bytes.length > MAX_LAYOUT) throw new BillingError("The layout image is larger than 15 MB");
-    const size = imageSize(bytes);
-    if (!size) throw new BillingError("Upload the layout as a JPG, PNG, WebP or PDF");
+    let size = imageSize(bytes);
+    if (!size) {
+      // Not a PNG/JPEG/WebP (HEIC, AVIF, TIFF, GIF, …): convert it to a JPEG instead of refusing it.
+      try { bytes = await convertToJpeg(bytes); } catch (err) {
+        if (err instanceof ConvertError) throw new BillingError(`${err.message} — upload a JPG, PNG, WebP, HEIC or PDF`);
+        throw err;
+      }
+      size = imageSize(bytes);
+      if (!size) throw new BillingError("Could not convert this image — upload a JPG, PNG, WebP, HEIC or PDF");
+    }
     if (size.width < 200 || size.height < 200) throw new BillingError(`The layout image is too small (${size.width}×${size.height} px)`);
     await this.store.saveBillingFile("layout", { fileName: fileName.slice(0, 200) || "layout", mime: size.mime, data: bytes });
     return this.setup();
