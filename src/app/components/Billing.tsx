@@ -85,6 +85,47 @@ function readFile(file: File): Promise<string> {
   });
 }
 
+/** Layout file picker: images of any kind plus PDF (extensions listed for pickers that ignore MIME types). */
+const LAYOUT_ACCEPT = "image/*,.jpg,.jpeg,.jfif,.png,.webp,application/pdf,.pdf";
+/** Longest side a layout photo is stored at (A4 at 300 dpi); bigger photos are scaled down. */
+const MAX_LAYOUT_SIDE = 3508;
+
+async function startsWith(file: File, text: string): Promise<boolean> {
+  const head = new Uint8Array(await file.slice(0, text.length).arrayBuffer());
+  return [...text].every((c, i) => head[i] === c.charCodeAt(0));
+}
+
+/**
+ * Decodes any image the browser can open — whatever its extension or MIME type says — and re-encodes it for upload:
+ * the phone's rotation is applied, very large photos are scaled down, PNG and WebP become PNG, everything else JPEG.
+ */
+async function imageForUpload(file: File): Promise<string> {
+  let bmp: ImageBitmap;
+  try {
+    bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+  } catch {
+    throw new Error(`Could not open ${file.name} as an image — upload a JPG, PNG, WebP or PDF`);
+  }
+  try {
+    const scale = Math.min(1, MAX_LAYOUT_SIDE / Math.max(bmp.width, bmp.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bmp.width * scale));
+    canvas.height = Math.max(1, Math.round(bmp.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("This browser cannot prepare the image");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    const lossless = /png|webp/iu.test(file.type) || /\.(png|webp)$/iu.test(file.name);
+    const png = lossless ? canvas.toDataURL("image/png") : "";
+    // A PNG over ~14 MB would pass the server's 15 MB limit only barely; JPEG keeps it well under.
+    return png && png.length * 0.75 < 14 * 1024 * 1024 ? png : canvas.toDataURL("image/jpeg", 0.92);
+  } finally {
+    bmp.close();
+  }
+}
+
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -214,15 +255,14 @@ export function Billing({ notify }: { notify: Notify }) {
     if (file.size > MAX_UPLOAD) return notify("error", "The layout file is larger than 18 MB");
     setBusy("layout");
     try {
-      const isPdf = file.type === "application/pdf" || /\.pdf$/iu.test(file.name);
+      const isPdf = file.type === "application/pdf" || /\.pdf$/iu.test(file.name) || await startsWith(file, "%PDF");
       let data: string;
       if (isPdf) {
         const { pdfToPng } = await import("../lib/pdfToImage");
         data = await pdfToPng(file);
-      } else if (/^image\/(png|jpeg)$/u.test(file.type) || /\.(png|jpe?g)$/iu.test(file.name)) {
-        data = await readFile(file);
       } else {
-        throw new Error("Upload the layout as PNG, JPG or PDF");
+        // Any photo the browser can open (JPG/JPEG/PNG/WebP, any extension case, phone and WhatsApp images).
+        data = await imageForUpload(file);
       }
       const s = await api<BillingSetup>("/api/billing/layout", "POST", { fileName: file.name, data });
       setSetup(s);
@@ -425,7 +465,7 @@ export function Billing({ notify }: { notify: Notify }) {
 
       <div className="billing-setup">
         <Card title="Layout" icon="▧">
-          <p className="hint">Your bill / slip design as PNG, JPG or PDF (page 1). Replace it any time — the field positions carry over, so you only fine-tune them.</p>
+          <p className="hint">Your bill / slip design as JPG, PNG, WebP or PDF (page 1) — phone and WhatsApp photos work too. Replace it any time — the field positions carry over, so you only fine-tune them.</p>
           {setup?.layout ? (
             <div className="inline wrap">
               <span className="file-chip">
@@ -436,14 +476,14 @@ export function Billing({ notify }: { notify: Notify }) {
               </span>
               <label className={`btn ghost small file-btn${busy ? " disabled" : ""}`}>
                 {busy === "layout" ? "Uploading…" : "Replace"}
-                <input type="file" accept="image/png,image/jpeg,application/pdf,.pdf" hidden disabled={!!busy}
+                <input type="file" accept={LAYOUT_ACCEPT} hidden disabled={!!busy}
                   onChange={e => { void uploadLayout(e.target.files?.[0]); e.target.value = ""; }} />
               </label>
             </div>
           ) : (
             <label className={`btn secondary file-btn${busy ? " disabled" : ""}`}>
-              {busy === "layout" ? "Uploading…" : "Upload layout (PNG / JPG / PDF)"}
-              <input type="file" accept="image/png,image/jpeg,application/pdf,.pdf" hidden disabled={!!busy}
+              {busy === "layout" ? "Uploading…" : "Upload layout (JPG / PNG / WebP / PDF)"}
+              <input type="file" accept={LAYOUT_ACCEPT} hidden disabled={!!busy}
                 onChange={e => { void uploadLayout(e.target.files?.[0]); e.target.value = ""; }} />
             </label>
           )}

@@ -157,3 +157,19 @@ test("billing: letter spacing per font and the overall letter size", () => {
   const base = billOps(DEFAULT_POSITIONS, bill);
   for (let i = 0; i < base.length; i++) assert.ok(Math.abs(big[i].size - base[i].size * 1.5) < 1e-12, base[i].field);
 });
+
+test("billing: WebP layouts (lossy, lossless and with transparency) are measured and saved", async () => {
+  // 321×207 WebP samples made with sharp.
+  const samples: Record<string, string> = {
+    "VP8": "UklGRrIAAABXRUJQVlA4IKYAAADQEQCdASpBAc8APm02mUmkIyKhICgAgA2JaW7hd2EbQAnsA99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZMQAP7/6NAAAAAAAAAAAAAA",
+    "VP8L": "UklGRigAAABXRUJQVlA4TBsAAAAvQIEzAAfQ//73v/8BIUHi//U2Ivqf8Z//nwAA",
+    "VP8X": "UklGRuAAAABXRUJQVlA4WAoAAAAQAAAAQAEAzgAAQUxQSBQAAAABB1DAiAgICRL/r7cR0f+M//z/BFZQOCCmAAAA0BEAnQEqQQHPAD5tNplJpCMioSAoAIANiWlu4XdhG0AJ7APfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TEAD+/+sAAAAAAAAAAAAAAA==",
+  };
+  for (const [kind, b64] of Object.entries(samples)) {
+    assert.deepEqual(imageSize(Buffer.from(b64, "base64")), { mime: "image/webp", width: 321, height: 207 }, kind);
+  }
+  const svc = new BillingService(new MemoryStore());
+  const s = await svc.saveLayout("IMG-WA0001.webp", `data:image/webp;base64,${samples.VP8}`);
+  assert.deepEqual([s.layout?.mime, s.layout?.width, s.layout?.height], ["image/webp", 321, 207]);
+  await assert.rejects(svc.saveLayout("x.jpg", Buffer.from("RIFF0000WEBPJUNK0000000000000000").toString("base64")), BillingError);
+});

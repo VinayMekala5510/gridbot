@@ -19,8 +19,18 @@ export function fontType(data: Buffer): "font/ttf" | "font/otf" | null {
   return null;
 }
 
-/** Width and height of a PNG or JPEG, or null when the bytes are neither. */
+/** Width and height of a PNG, JPEG or WebP, or null when the bytes are none of these. */
 export function imageSize(data: Buffer): { mime: string; width: number; height: number } | null {
+  if (data.length > 30 && data.toString("latin1", 0, 4) === "RIFF" && data.toString("latin1", 8, 12) === "WEBP") {
+    const chunk = data.toString("latin1", 12, 16);
+    if (chunk === "VP8X") return { mime: "image/webp", width: 1 + data.readUIntLE(24, 3), height: 1 + data.readUIntLE(27, 3) };
+    if (chunk === "VP8L") {
+      const b = data.readUInt32LE(21);
+      return { mime: "image/webp", width: (b & 0x3fff) + 1, height: ((b >>> 14) & 0x3fff) + 1 };
+    }
+    if (chunk === "VP8 ") return { mime: "image/webp", width: data.readUInt16LE(26) & 0x3fff, height: data.readUInt16LE(28) & 0x3fff };
+    return null;
+  }
   if (data.length > 24 && data.readUInt32BE(0) === 0x89504e47 && data.toString("latin1", 12, 16) === "IHDR") {
     return { mime: "image/png", width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
   }
@@ -82,7 +92,7 @@ export class BillingService {
     const bytes = decode(data);
     if (bytes.length > MAX_LAYOUT) throw new BillingError("The layout image is larger than 15 MB");
     const size = imageSize(bytes);
-    if (!size) throw new BillingError("Upload the layout as PNG, JPG or PDF");
+    if (!size) throw new BillingError("Upload the layout as a JPG, PNG, WebP or PDF");
     if (size.width < 200 || size.height < 200) throw new BillingError(`The layout image is too small (${size.width}×${size.height} px)`);
     await this.store.saveBillingFile("layout", { fileName: fileName.slice(0, 200) || "layout", mime: size.mime, data: bytes });
     return this.setup();
