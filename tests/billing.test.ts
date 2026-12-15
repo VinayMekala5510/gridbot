@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { deflateSync } from "node:zlib";
-import { billOps, cleanPositions, DEFAULT_POSITIONS, itemsFromRows, itemsThatFit, jpegToPdf, printDate } from "../src/shared/billing";
+import { billOps, cleanPositions, DEFAULT_POSITIONS, MAX_SPACING, itemsFromRows, itemsThatFit, jpegToPdf, printDate } from "../src/shared/billing";
 import { BillingError, BillingService, fontType, imageSize } from "../src/server/billing/service";
 import { readFileSync } from "node:fs";
 import { writeXlsx } from "../src/server/invoices/sheet";
@@ -134,10 +134,26 @@ test("billing: the custom font is saved, replaced and removed (Custom falls back
   await assert.rejects(svc.saveFont("x.ttf", Buffer.from("hello world, not a font").toString("base64")), BillingError);
   const s = await svc.saveFont("Mine.ttf", `data:font/ttf;base64,${ttf.toString("base64")}`);
   assert.equal(s.font?.fileName, "Mine.ttf");
+  assert.equal(s.positions.font, "custom", "an uploaded font becomes the saved font");
   assert.deepEqual((await svc.fontFile())?.data, ttf);
   await svc.savePositions({ ...(await svc.positions()), font: "custom" });
   const after = await svc.removeFont();
   assert.equal(after.font, null);
   assert.equal(after.positions.font, "sans");
   assert.equal(await svc.fontFile(), null);
+});
+
+test("billing: letter spacing per font and the overall letter size", () => {
+  const p = cleanPositions({ spacing: { vinay: -0.004, sans: 9, custom: "x" }, textScale: 7 });
+  assert.equal(p.spacing.vinay, -0.004);
+  assert.equal(p.spacing.sans, MAX_SPACING);
+  assert.equal(p.spacing.custom, 0);
+  assert.equal(p.spacing.serif, 0);
+  assert.equal(p.textScale, 2);
+  assert.equal(cleanPositions({ textScale: 0.1 }).textScale, 0.5);
+  assert.equal(cleanPositions(null).textScale, 1);
+  const bill = { name: "A", age: "", sex: "", date: "", lines: [{ name: "Tea", dose: "1-0-1" }] };
+  const big = billOps({ ...DEFAULT_POSITIONS, textScale: 1.5 }, bill);
+  const base = billOps(DEFAULT_POSITIONS, bill);
+  for (let i = 0; i < base.length; i++) assert.ok(Math.abs(big[i].size - base[i].size * 1.5) < 1e-12, base[i].field);
 });

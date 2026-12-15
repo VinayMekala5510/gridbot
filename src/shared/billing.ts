@@ -19,6 +19,10 @@ export interface BillingPositions extends Record<BillingField, TextSpot> {
   items: ItemsSpot;
   color: string;
   font: BillingFont;
+  /** Extra gap between letters for each font, as a fraction of the page width (negative = tighter). */
+  spacing: Record<BillingFont, number>;
+  /** Letter size for every printed text at once (1 = the sizes set per field). */
+  textScale: number;
 }
 
 export interface BillingItem { name: string; dose: string }
@@ -51,7 +55,16 @@ export const DEFAULT_POSITIONS: BillingPositions = {
   items: { x: 0.125, y: 0.315, size: 0.02, lineGap: 0.042, doseSize: 0.016, numbered: true },
   color: "#1b3f8b",
   font: "sans",
+  spacing: { sans: 0, serif: 0, vinay: 0, custom: 0 },
+  textScale: 1,
 };
+
+/** Range of the Letter size control (share of the per-field sizes). */
+export const TEXT_SCALE = { min: 0.5, max: 2, step: 0.05 } as const;
+/** Letter spacing the slider offers, in pixels of the layout. */
+export const SPACING_PX = { min: -6, max: 4, step: 0.5 } as const;
+/** Letter spacing limit: ±2% of the page width (±25 px on a 1240 px layout). */
+export const MAX_SPACING = 0.02;
 
 const clamp = (v: unknown, min: number, max: number, fallback: number) =>
   typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
@@ -83,6 +96,8 @@ export function cleanPositions(v: unknown): BillingPositions {
     },
     color: inkColor(o.color),
     font: BILLING_FONTS.some(f => f.id === o.font) ? o.font as BillingFont : d.font,
+    spacing: Object.fromEntries(BILLING_FONTS.map(f => [f.id, clamp((o.spacing as Partial<Record<BillingFont, unknown>> | undefined)?.[f.id], -MAX_SPACING, MAX_SPACING, 0)])) as Record<BillingFont, number>,
+    textScale: clamp(o.textScale, TEXT_SCALE.min, TEXT_SCALE.max, 1),
   };
 }
 
@@ -129,9 +144,10 @@ export interface DrawOp { text: string; x: number; y: number; size: number; fiel
 /** Everything printed on a bill, in page fractions. Empty fields print nothing. */
 export function billOps(p: BillingPositions, bill: BillDraft): DrawOp[] {
   const ops: DrawOp[] = [];
+  const k = p.textScale;
   for (const { key } of BILLING_FIELDS) {
     const text = (key === "date" ? printDate(bill.date) : bill[key]).trim();
-    if (text) ops.push({ text, ...p[key], field: key });
+    if (text) ops.push({ text, ...p[key], size: p[key].size * k, field: key });
   }
   const it = p.items;
   let n = 0;
@@ -141,9 +157,9 @@ export function billOps(p: BillingPositions, bill: BillDraft): DrawOp[] {
     if (!name && !dose) continue;
     const y = it.y + n * it.lineGap;
     n++;
-    if (name) ops.push({ text: it.numbered ? `${n}. ${name}` : name, x: it.x, y, size: it.size, field: "item" });
+    if (name) ops.push({ text: it.numbered ? `${n}. ${name}` : name, x: it.x, y, size: it.size * k, field: "item" });
     // The schedule sits under the item name, indented past the number.
-    if (dose) ops.push({ text: dose, x: it.x + (it.numbered ? it.size * 1.6 : 0), y: y + it.lineGap * 0.45, size: it.doseSize, field: "dose" });
+    if (dose) ops.push({ text: dose, x: it.x + (it.numbered ? it.size * k * 1.6 : 0), y: y + it.lineGap * 0.45, size: it.doseSize * k, field: "dose" });
   }
   return ops;
 }

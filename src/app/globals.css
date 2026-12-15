@@ -637,3 +637,6 @@ tr.has-lines > td { border-bottom: none; }
 .billing-handle.on { background: #e11d48; box-shadow: 0 0 0 3px rgba(225, 29, 72, .35); z-index: 2; }
 .billing-handle-tag { position: absolute; left: 10px; top: -22px; padding: 2px 6px; font-size: 11px; line-height: 1.3; font-weight: 600; white-space: nowrap; color: #fff; background: rgba(15, 23, 42, .78); border-radius: 4px; pointer-events: none; }
 .billing-handle.on .billing-handle-tag { background: #e11d48; }
+.billing-opt-val { min-width: 46px; font-variant-numeric: tabular-nums; color: var(--text); }
+.billing-size { gap: 8px; margin-bottom: 10px; }
+.billing-size input[type="range"] { width: 160px; }

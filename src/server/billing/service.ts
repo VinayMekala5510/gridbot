@@ -98,13 +98,14 @@ export class BillingService {
     return f ? { mime: f.mime, data: f.data } : null;
   }
 
-  /** Saves (replaces) the custom font — a .ttf or .otf file. */
+  /** Saves (replaces) the custom font — a .ttf or .otf file — and makes it the font bills print in. */
   async saveFont(fileName: string, data: string): Promise<BillingSetup> {
     const bytes = decode(data);
     if (bytes.length > MAX_FONT) throw new BillingError("The font file is larger than 5 MB");
     const mime = fontType(bytes);
     if (!mime) throw new BillingError("Upload the font as a .ttf or .otf file");
     await this.store.saveBillingFile("font", { fileName: fileName.slice(0, 200) || "font", mime, data: bytes });
+    await this.savePositions({ ...(await this.positions()), font: "custom" });
     return this.setup();
   }
 

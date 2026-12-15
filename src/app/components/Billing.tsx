@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import {
-  BILLING_FIELDS, BILLING_FONTS, DEFAULT_POSITIONS, INK_COLORS, SCHEDULES, VINAYFONT_URL, billOps, itemsThatFit, jpegToPdf,
+  BILLING_FIELDS, BILLING_FONTS, DEFAULT_POSITIONS, MAX_SPACING, SPACING_PX, TEXT_SCALE, INK_COLORS, SCHEDULES, VINAYFONT_URL, billOps, itemsThatFit, jpegToPdf,
 } from "@/shared/billing";
 import type { BillDraft, BillingField, BillingFont, BillingItem, BillingPositions, BillingSetup, DrawOp } from "@/shared/billing";
 import { api } from "../lib/client";
@@ -108,13 +108,22 @@ function drawBill(canvas: HTMLCanvasElement, img: HTMLImageElement, pos: Billing
   ctx.drawImage(img, 0, 0, W, H);
   ctx.fillStyle = pos.color;
   ctx.textBaseline = "alphabetic";
+  const gap = (pos.spacing[pos.font] ?? 0) * W;
+  // Browsers without canvas letterSpacing get the text drawn one letter at a time.
+  const native = typeof (ctx as { letterSpacing?: unknown }).letterSpacing === "string";
   for (const op of ops) {
     const weight = face.weights ? (op.field === "dose" ? 500 : 600) : 400;
     const px = Math.max(1, op.size * W * face.scale);
     ctx.font = `${weight} ${px}px ${face.stack}`;
     // The spot is the dotted line; the text sits just above it.
-    ctx.fillText(op.text, op.x * W, op.y * H - op.size * W * LIFT + px * face.drop);
+    const x = op.x * W;
+    const y = op.y * H - op.size * W * LIFT + px * face.drop;
+    if (!gap) { if (native) ctx.letterSpacing = "0px"; ctx.fillText(op.text, x, y); continue; }
+    if (native) { ctx.letterSpacing = `${gap}px`; ctx.fillText(op.text, x, y); continue; }
+    let at = x;
+    for (const ch of op.text) { ctx.fillText(ch, at, y); at += ctx.measureText(ch).width + gap; }
   }
+  if (native) ctx.letterSpacing = "0px";
 }
 
 const safeName = (s: string) => s.trim().replace(/[^A-Za-z0-9_-]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 40) || "bill";
@@ -169,28 +178,30 @@ export function Billing({ notify }: { notify: Notify }) {
   }, [adjust, draft]);
   const ops = useMemo(() => billOps(pos, shown), [pos, shown]);
 
-  // Font files load before the canvas uses them; until then the preview shows Sans.
+  // Font files load before the canvas uses them; until then the preview shows only the layout (never Sans instead).
   const source = fontSource(pos.font, setup);
   const [readyFamily, setReadyFamily] = useState<string | null>(null);
+  const [fontFailed, setFontFailed] = useState<string | null>(null);
   useEffect(() => {
     if (!source) return;
     let live = true;
     loadFont(source.family, source.url).then(
-      () => { if (live) setReadyFamily(source.family); },
-      () => { if (live) notify("error", `Could not load the font ${source.family === "Vinayfont" ? "Vinayfont" : setup?.font?.fileName ?? ""}`); },
+      () => { if (live) { setReadyFamily(source.family); setFontFailed(null); } },
+      () => { if (live) setFontFailed(source.family); if (live) notify("error", `Could not load the font ${source.family === "Vinayfont" ? "Vinayfont" : setup?.font?.fileName ?? ""}`); },
     );
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source?.family, source?.url, notify]);
   const faceFor = (family: string | null): Face =>
     family ? { stack: `"${family}", ${SANS}`, weights: false, ...fontFit(family) } : { stack: pos.font === "serif" ? SERIF : SANS, weights: true, ...PLAIN };
-  const face = faceFor(source && readyFamily === source.family ? source.family : null);
+  const fontWaiting = !!source && readyFamily !== source.family;
+  const face = faceFor(source && !fontWaiting ? source.family : null);
 
   useEffect(() => {
     if (!img || !canvasRef.current) return;
-    const id = requestAnimationFrame(() => { if (canvasRef.current) drawBill(canvasRef.current, img, pos, ops, 1, face); });
+    const id = requestAnimationFrame(() => { if (canvasRef.current) drawBill(canvasRef.current, img, pos, fontWaiting ? [] : ops, 1, face); });
     return () => cancelAnimationFrame(id);
-  }, [img, pos, ops, face.stack, face.weights, face.scale, face.drop]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [img, pos, ops, fontWaiting, face.stack, face.weights, face.scale, face.drop]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saved = setup?.positions;
   const dirty = !!saved && JSON.stringify(saved) !== JSON.stringify(pos);
@@ -255,7 +266,7 @@ export function Billing({ notify }: { notify: Notify }) {
       const s = await api<BillingSetup>("/api/billing/font", "POST", { fileName: file.name, data: await readFile(file) });
       setSetup(s);
       setPos(p => ({ ...p, font: "custom" }));
-      notify("ok", `Font ${file.name} saved and selected — click Save positions to keep it as the default.`);
+      notify("ok", `Font ${file.name} saved — bills now print in it.`);
     } catch (err) { notify("error", (err as Error).message); } finally { setBusy(null); }
   }
 
@@ -269,6 +280,24 @@ export function Billing({ notify }: { notify: Notify }) {
       setPos(p => (p.font === "custom" ? { ...p, font: s.positions.font } : p));
     } catch (err) { notify("error", (err as Error).message); } finally { setBusy(null); }
   }
+
+  // ---------- letter size (saved on its own, a moment after the last change) ----------
+  const sizeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const setupRef = useRef(setup);
+  useEffect(() => { setupRef.current = setup; }, [setup]);
+  function setTextScale(v: number) {
+    const k = Math.round(Math.min(TEXT_SCALE.max, Math.max(TEXT_SCALE.min, v)) * 100) / 100;
+    setPos(p => ({ ...p, textScale: k }));
+    if (sizeTimer.current) clearTimeout(sizeTimer.current);
+    sizeTimer.current = setTimeout(() => {
+      // Only the letter size is saved here; other unsaved changes still wait for Save positions.
+      const savedNow = setupRef.current?.positions;
+      if (!savedNow) return;
+      api<{ positions: BillingPositions }>("/api/billing/positions", "POST", { positions: { ...savedNow, textScale: k } })
+        .then(r => setSetup(cur => (cur ? { ...cur, positions: r.positions } : cur)), err => notify("error", (err as Error).message));
+    }, 600);
+  }
+  useEffect(() => () => { if (sizeTimer.current) clearTimeout(sizeTimer.current); }, []);
 
   async function savePositions() {
     setBusy("positions");
@@ -354,7 +383,9 @@ export function Billing({ notify }: { notify: Notify }) {
     const canvas = document.createElement("canvas");
     const scale = Math.min(3, Math.max(1, OUTPUT_WIDTH / img.naturalWidth));
     // Downloads always wait for the chosen font file.
-    if (source) await loadFont(source.family, source.url);
+    if (source) {
+      try { await loadFont(source.family, source.url); } catch { throw new Error("The font could not be loaded — reload the page and try again"); }
+    }
     drawBill(canvas, img, pos, billOps(pos, draft), scale, faceFor(source?.family ?? null));
     return canvas;
   }
@@ -382,6 +413,10 @@ export function Billing({ notify }: { notify: Notify }) {
   }
 
   const sel = spotOf(selected);
+  // Letter spacing is stored as a share of the page width and shown in pixels of the layout.
+  const layoutW = img?.naturalWidth ?? 1240;
+  const spacingPx = Math.round((pos.spacing[pos.font] ?? 0) * layoutW * 2) / 2;
+  const setSpacingPx = (v: number) => setPos(p => ({ ...p, spacing: { ...p.spacing, [p.font]: Math.max(-MAX_SPACING, Math.min(MAX_SPACING, v / layoutW)) } }));
   const empty = !draft.name.trim() && !draft.age.trim() && !draft.sex.trim() && !filledLines;
 
   return (
@@ -514,7 +549,7 @@ export function Billing({ notify }: { notify: Notify }) {
               <button type="button" className="btn small primary" disabled={!!busy} onClick={() => void savePositions()}>{busy === "positions" ? "Saving…" : "Save positions"}</button>
               <button type="button" className="btn small ghost" disabled={!!busy} onClick={() => saved && setPos(saved)}>Undo changes</button>
             </>}
-            {adjust && <button type="button" className="btn small ghost" onClick={() => setPos(p => ({ ...DEFAULT_POSITIONS, color: p.color, font: p.font }))}>Reset to defaults</button>}
+            {adjust && <button type="button" className="btn small ghost" onClick={() => setPos(p => ({ ...DEFAULT_POSITIONS, color: p.color, font: p.font, spacing: p.spacing, textScale: p.textScale }))}>Reset to defaults</button>}
             <label className="billing-opt">Ink
               <select value={pos.color} onChange={e => setPos(p => ({ ...p, color: e.target.value }))}>
                 {INK_COLORS.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
@@ -529,6 +564,21 @@ export function Billing({ notify }: { notify: Notify }) {
             </label>
           </div>
 
+          {img && (
+            <div className="inline wrap billing-size" role="group" aria-label="Letter size">
+              <span className="billing-opt">Letter size</span>
+              <button type="button" className="icon-btn" aria-label="Smaller letters" disabled={pos.textScale <= TEXT_SCALE.min}
+                onClick={() => setTextScale(pos.textScale - TEXT_SCALE.step)}>−</button>
+              <input type="range" min={TEXT_SCALE.min} max={TEXT_SCALE.max} step={TEXT_SCALE.step} value={pos.textScale}
+                aria-label="Letter size" onChange={e => setTextScale(Number(e.target.value))} />
+              <button type="button" className="icon-btn" aria-label="Larger letters" disabled={pos.textScale >= TEXT_SCALE.max}
+                onClick={() => setTextScale(pos.textScale + TEXT_SCALE.step)}>+</button>
+              <span className="billing-opt-val">{Math.round(pos.textScale * 100)}%</span>
+              {pos.textScale !== 1 && <button type="button" className="btn ghost small" onClick={() => setTextScale(1)}>100%</button>}
+              {fontWaiting && <span className="hint">{fontFailed === source?.family ? "Font failed to load — reload the page." : "Loading font…"}</span>}
+            </div>
+          )}
+
           {adjust && img && (
             <div className="billing-adjust">
               <p className="hint">Drag each marker so its dot sits at the start of its dotted line — the text is printed just above that line. Arrow keys nudge the selected marker (Shift = finer).</p>
@@ -540,6 +590,13 @@ export function Billing({ notify }: { notify: Notify }) {
                 </span>
                 <label className="billing-opt">Text size
                   <input type="range" min={0.008} max={0.05} step={0.0005} value={sel.size} onChange={e => setSize(selected, Number(e.target.value))} />
+                </label>
+                <label className="billing-opt" title="Gap between letters, in pixels of your layout. Saved separately for each font.">
+                  Letter spacing ({BILLING_FONTS.find(f => f.id === pos.font)?.label})
+                  <input type="range" min={SPACING_PX.min} max={SPACING_PX.max} step={SPACING_PX.step} value={spacingPx}
+                    onChange={e => setSpacingPx(Number(e.target.value))} />
+                  <span className="billing-opt-val">{spacingPx > 0 ? "+" : ""}{spacingPx} px</span>
+                  {spacingPx !== 0 && <button type="button" className="btn ghost small" onClick={() => setSpacingPx(0)}>0</button>}
                 </label>
                 {selected === "items" && <>
                   <label className="billing-opt">Line spacing
