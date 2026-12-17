@@ -111,8 +111,9 @@ export function Agentium({ notify }: { notify: Notify }) {
   return (
     <div className={`page agentium-page ag-${company}`}>
       <div className="agentium-hero">
+        {/* eslint-disable-next-line @next/next/no-img-element -- a small static logo */}
+        <img className="agentium-logo" src="/brand/agentium-logo.png" alt="" width={202} height={143} />
         <h1 className="page-title">AGENTIUM</h1>
-        <span className="agentium-hero-sub">Daily invoices · AGNTROYALE · FENAXA.IO · MYCREATOR.FUN</span>
       </div>
 
       <div className="agentium-cards">
