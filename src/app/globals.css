@@ -682,3 +682,45 @@ tr.has-lines > td { border-bottom: none; }
 .agentium-file-links a:hover { text-decoration: underline; }
 .agentium-dl { flex: none; font-size: 12px; }
 .agentium-file { max-width: 340px; }
+
+/* AGENTIUM colours: --ag is the company colour, --ag-ink its text shade (lighter on the dark theme). */
+.ag-agntroyale { --ag: #6366f1; --ag-2: #a855f7; --ag-ink: #a5b4fc; --ag-rgb: 99, 102, 241; }
+.ag-fenaxa { --ag: #059669; --ag-2: #14b8a6; --ag-ink: #34d399; --ag-rgb: 5, 150, 105; }
+.ag-mycreator { --ag: #ff6b00; --ag-2: #f59e0b; --ag-ink: #ff9a4d; --ag-rgb: 255, 107, 0; }
+:root[data-theme="light"] .ag-agntroyale { --ag-ink: #4f46e5; }
+:root[data-theme="light"] .ag-fenaxa { --ag-ink: #047857; }
+:root[data-theme="light"] .ag-mycreator { --ag-ink: #c2410c; }
+
+.agentium-hero { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; margin-bottom: 18px; padding-bottom: 12px; }
+.agentium-hero::after { content: ""; position: absolute; left: 0; bottom: 0; width: min(100%, 420px); height: 3px; border-radius: 3px; background: linear-gradient(90deg, #6366f1, #059669 50%, #ff6b00); }
+.agentium-hero .page-title { margin: 0; background: linear-gradient(90deg, #818cf8, #a855f7 35%, #14b8a6 70%, #ff8a3d); -webkit-background-clip: text; background-clip: text; color: transparent; letter-spacing: .04em; }
+:root[data-theme="light"] .agentium-hero .page-title { background-image: linear-gradient(90deg, #4f46e5, #9333ea 35%, #059669 70%, #ea580c); }
+.agentium-hero-sub { font-size: 12px; font-weight: 600; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
+
+.agentium-card.agentium-card { position: relative; overflow: hidden; border: 1px solid rgba(var(--ag-rgb), .35); border-top: 4px solid var(--ag);
+  background: linear-gradient(150deg, rgba(var(--ag-rgb), .16), rgba(var(--ag-rgb), .03) 55%, transparent), var(--panel); transition: border-color .15s, box-shadow .15s, transform .15s; }
+.agentium-card.agentium-card:hover { border-color: rgba(var(--ag-rgb), .7); border-top-color: var(--ag); transform: translateY(-2px); box-shadow: 0 10px 26px -14px rgba(var(--ag-rgb), .7); }
+.agentium-card.agentium-card.on { border-color: var(--ag); box-shadow: 0 0 0 1px var(--ag) inset, 0 12px 30px -14px rgba(var(--ag-rgb), .8); }
+.agentium-card:focus-visible { outline-color: var(--ag); }
+.agentium-card-name { display: flex; align-items: center; gap: 8px; color: var(--ag-ink); }
+.agentium-dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, var(--ag), var(--ag-2)); box-shadow: 0 0 0 3px rgba(var(--ag-rgb), .2); }
+.agentium-card-total { color: var(--ag-ink); }
+.agentium-card-label { color: var(--muted); }
+.agentium-badge { padding: 2px 9px; border-radius: 999px; font-weight: 700; font-size: 11px; color: #fff; background: linear-gradient(135deg, var(--ag), var(--ag-2)); }
+.agentium-badge-warn { font-weight: 700; }
+.agentium-upload.agentium-upload { border: 0; color: #fff; font-weight: 600; background: linear-gradient(135deg, var(--ag), var(--ag-2)); box-shadow: 0 6px 14px -8px rgba(var(--ag-rgb), .9); }
+.agentium-upload.agentium-upload:hover { filter: brightness(1.08); }
+
+.agentium-table-card { border-top: 3px solid var(--ag); background: linear-gradient(180deg, rgba(var(--ag-rgb), .07), transparent 140px), var(--panel); }
+.agentium-tabs button.on { color: #fff; background: linear-gradient(135deg, var(--ag), var(--ag-2)); box-shadow: 0 4px 12px -6px rgba(var(--ag-rgb), .9); }
+.agentium-tabs button:not(.on):hover { color: var(--ag-ink); }
+.agentium-add.agentium-add { border: 0; color: #fff; font-weight: 600; background: linear-gradient(135deg, var(--ag), var(--ag-2)); }
+.agentium-add.agentium-add:hover:not(:disabled) { filter: brightness(1.08); }
+.agentium-csv.agentium-csv { border: 1px solid rgba(var(--ag-rgb), .55); color: var(--ag-ink); background: rgba(var(--ag-rgb), .08); text-decoration: none; font-weight: 600; }
+.agentium-csv.agentium-csv:hover:not(:disabled) { background: rgba(var(--ag-rgb), .16); }
+.agentium-table th { color: var(--ag-ink); font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; background: rgba(var(--ag-rgb), .1); border-bottom: 2px solid rgba(var(--ag-rgb), .55); }
+.agentium-table tbody tr:not(.agentium-edit):hover td { background: rgba(var(--ag-rgb), .05); }
+.agentium-table tfoot td { color: var(--ag-ink); border-top: 2px solid rgba(var(--ag-rgb), .4); }
+.agentium-file-links a { color: var(--ag-ink); }
+.agentium-dl { padding: 1px 8px; border-radius: 999px; border: 1px solid rgba(var(--ag-rgb), .45); }
+.agentium-dl:hover { background: rgba(var(--ag-rgb), .12); text-decoration: none !important; }

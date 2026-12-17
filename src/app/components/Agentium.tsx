@@ -109,8 +109,11 @@ export function Agentium({ notify }: { notify: Notify }) {
   );
 
   return (
-    <div className="page agentium-page">
-      <h1 className="page-title">AGENTIUM</h1>
+    <div className={`page agentium-page ag-${company}`}>
+      <div className="agentium-hero">
+        <h1 className="page-title">AGENTIUM</h1>
+        <span className="agentium-hero-sub">Daily invoices · AGNTROYALE · FENAXA.IO · MYCREATOR.FUN</span>
+      </div>
 
       <div className="agentium-cards">
         {AGENTIUM_COMPANIES.map(c => {
@@ -118,20 +121,20 @@ export function Agentium({ notify }: { notify: Notify }) {
           const busy = uploading?.company === c.id;
           return (
             <div key={c.id} role="button" tabIndex={0} aria-pressed={company === c.id}
-              className={`agentium-card${company === c.id ? " on" : ""}`}
+              className={`agentium-card ag-${c.id}${company === c.id ? " on" : ""}`}
               onClick={() => { setCompany(c.id); setEditing(null); }}
               onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setCompany(c.id); setEditing(null); } }}>
-              <div className="agentium-card-name">{c.name}</div>
+              <div className="agentium-card-name"><span className="agentium-dot" aria-hidden="true" />{c.name}</div>
               <div className="agentium-card-total">{s ? showNumber(s.total, true) : "…"}</div>
               <div className="agentium-card-label">Total amount</div>
               <div className="agentium-card-range">
                 {!s ? "…" : s.from ? `${showDate(s.from)} – ${showDate(s.to)}` : "No invoices yet"}
               </div>
               <div className="agentium-card-meta">
-                {s && s.count > 0 && <span>{s.count} invoice{s.count === 1 ? "" : "s"} · {showNumber(s.tokens)} tokens</span>}
-                {s && s.needsReview > 0 && <span className="chip warn">{s.needsReview} to check</span>}
+                {s && s.count > 0 && <><span className="agentium-badge">{s.count} invoice{s.count === 1 ? "" : "s"}</span><span>{showNumber(s.tokens)} tokens</span></>}
+                {s && s.needsReview > 0 && <span className="chip warn agentium-badge-warn">{s.needsReview} to check</span>}
               </div>
-              <label className={`btn secondary small file-btn agentium-upload${uploading ? " disabled" : ""}`} onClick={e => e.stopPropagation()}>
+              <label className={`btn small file-btn agentium-upload${uploading ? " disabled" : ""}`} onClick={e => e.stopPropagation()}>
                 {busy ? `Reading ${uploading.done + 1 > uploading.total ? uploading.total : uploading.done + 1} of ${uploading.total}…` : "Upload invoice"}
                 <input type="file" multiple accept={AGENTIUM_ACCEPT} hidden disabled={!!uploading}
                   onChange={e => { void upload(c.id, e.target.files); e.target.value = ""; }} />
@@ -165,17 +168,17 @@ export function Agentium({ notify }: { notify: Notify }) {
 
       <section className="form-card agentium-table-card">
         <div className="agentium-table-head">
-          <span className="seg" role="tablist" aria-label="Company">
+          <span className="seg agentium-tabs" role="tablist" aria-label="Company">
             {AGENTIUM_COMPANIES.map(c => (
-              <button type="button" role="tab" aria-selected={company === c.id} key={c.id} className={company === c.id ? "on" : ""}
+              <button type="button" role="tab" aria-selected={company === c.id} key={c.id} className={`ag-${c.id}${company === c.id ? " on" : ""}`}
                 onClick={() => { setCompany(c.id); setEditing(null); }}>{c.name}</button>
             ))}
           </span>
           <span className="agentium-table-tools">
-            <button type="button" className="btn small secondary" disabled={editing !== null} onClick={() => startEdit(null)}>+ Add invoice</button>
+            <button type="button" className="btn small agentium-add" disabled={editing !== null} onClick={() => startEdit(null)}>+ Add invoice</button>
             {rows.length > 0
-              ? <a className="btn small ghost" href={`/api/agentium/${company}.csv`} download>Download CSV</a>
-              : <button type="button" className="btn small ghost" disabled>Download CSV</button>}
+              ? <a className="btn small agentium-csv" href={`/api/agentium/${company}.csv`} download>↓ Download CSV</a>
+              : <button type="button" className="btn small agentium-csv" disabled>↓ Download CSV</button>}
           </span>
         </div>
 
