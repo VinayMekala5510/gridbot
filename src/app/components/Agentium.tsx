@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Decimal from "decimal.js";
 import type { KeyboardEvent } from "react";
 import { AGENTIUM_ACCEPT, AGENTIUM_COMPANIES, AGENTIUM_MAX_FILE, companyName, showDate, showNumber } from "@/shared/agentium";
 import type { AgentiumCompany, AgentiumInvoice, AgentiumState, AgentiumUploadResult } from "@/shared/agentium";
@@ -37,6 +38,19 @@ export function Agentium({ notify }: { notify: Notify }) {
 
   const rows = useMemo(() => (state?.invoices ?? []).filter(i => i.company === company), [state, company]);
   const summary = state?.summaries.find(s => s.company === company);
+  // All three companies together: grand total, invoices, tokens, date range and each company's share of the total.
+  const combined = useMemo(() => {
+    if (!state) return null;
+    const total = state.summaries.reduce((t, x) => t.plus(x.total), new Decimal(0));
+    const froms = state.summaries.map(x => x.from).filter((d): d is string => !!d).sort();
+    const tos = state.summaries.map(x => x.to).filter((d): d is string => !!d).sort();
+    return {
+      total: total.toFixed(), count: state.summaries.reduce((n, x) => n + x.count, 0),
+      tokens: state.summaries.reduce((t, x) => t.plus(x.tokens), new Decimal(0)).toFixed(),
+      from: froms[0] ?? null, to: tos[tos.length - 1] ?? null,
+      shares: state.summaries.map(x => ({ id: x.company, name: x.name, pct: total.gt(0) ? new Decimal(x.total).div(total).times(100).toNumber() : 0 })),
+    };
+  }, [state]);
 
   async function upload(target: AgentiumCompany, files: FileList | null) {
     const list = files ? [...files] : [];
@@ -127,6 +141,30 @@ export function Agentium({ notify }: { notify: Notify }) {
           </>}
         </span>
       </div>
+
+      <section className="agentium-combined" aria-label="Combined total, all companies">
+        <div className="agentium-combined-main">
+          <div className="agentium-combined-label">Combined grand total · all 3 companies</div>
+          <div className="agentium-combined-total">{combined ? showNumber(combined.total, true) : "…"}</div>
+          <div className="agentium-combined-range">
+            {!combined ? "…" : combined.from ? `${showDate(combined.from)} – ${showDate(combined.to)}` : "No invoices yet"}
+          </div>
+        </div>
+        <div className="agentium-combined-stats">
+          <div><span className="agentium-combined-num">{combined ? combined.count.toLocaleString("en-US") : "…"}</span><span>Invoices</span></div>
+          <div><span className="agentium-combined-num">{combined ? showNumber(combined.tokens) : "…"}</span><span>Tokens</span></div>
+        </div>
+        {combined && combined.count > 0 && (
+          <div className="agentium-combined-split">
+            <div className="agentium-combined-bar" aria-hidden="true">
+              {combined.shares.filter(x => x.pct > 0).map(x => <span key={x.id} className={`ag-${x.id}`} style={{ width: `${x.pct}%` }} />)}
+            </div>
+            <div className="agentium-combined-legend">
+              {combined.shares.map(x => <span key={x.id} className={`ag-${x.id}`}><i />{x.name} <b>{x.pct.toFixed(1)}%</b></span>)}
+            </div>
+          </div>
+        )}
+      </section>
 
       <div className="agentium-cards">
         {AGENTIUM_COMPANIES.map(c => {

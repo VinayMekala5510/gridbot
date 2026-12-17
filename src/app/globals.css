@@ -741,3 +741,32 @@ tr.has-lines > td { border-bottom: none; }
 .agentium-export:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
 .agentium-wallet { font-size: 12px; color: var(--muted); }
 .agentium-table tr.agentium-edit input.agentium-wallet-input { min-width: 240px; font-family: var(--mono); font-size: 12px; }
+
+/* AGENTIUM combined total (all three companies) */
+.agentium-combined { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 14px 28px; margin-bottom: 16px; padding: 18px 22px; border-radius: 14px; border: 1px solid transparent;
+  background: linear-gradient(var(--panel), var(--panel)) padding-box, linear-gradient(110deg, #6366f1, #059669 50%, #ff6b00) border-box; box-shadow: 0 14px 34px -22px rgba(99, 102, 241, .8); overflow: hidden; }
+.agentium-combined::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(110deg, rgba(99, 102, 241, .13), rgba(5, 150, 105, .08) 50%, rgba(255, 107, 0, .12)); }
+.agentium-combined > * { position: relative; }
+.agentium-combined-label { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.agentium-combined-total { margin-top: 4px; font-family: var(--mono); font-size: 34px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; word-break: break-all;
+  background: linear-gradient(90deg, #818cf8, #a855f7 35%, #14b8a6 70%, #ff8a3d); -webkit-background-clip: text; background-clip: text; color: transparent; }
+:root[data-theme="light"] .agentium-combined-total { background-image: linear-gradient(90deg, #4f46e5, #9333ea 35%, #059669 70%, #ea580c); }
+.agentium-combined-range { margin-top: 2px; font-size: 13px; color: var(--text); }
+.agentium-combined-stats { display: flex; gap: 12px; }
+.agentium-combined-stats > div { display: flex; flex-direction: column; align-items: flex-end; min-width: 120px; padding: 10px 14px; border-radius: 10px; background: color-mix(in srgb, var(--panel-2) 80%, transparent); border: 1px solid var(--line); }
+.agentium-combined-stats span:last-child { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.agentium-combined-num { font-family: var(--mono); font-size: 18px; font-weight: 750; color: var(--text); font-variant-numeric: tabular-nums; }
+.agentium-combined-split { grid-column: 1 / -1; display: grid; gap: 8px; }
+.agentium-combined-bar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: var(--line); }
+.agentium-combined-bar span { background: linear-gradient(90deg, var(--ag), var(--ag-2)); }
+.agentium-combined-bar span + span { box-shadow: -2px 0 0 var(--panel); }
+.agentium-combined-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; color: var(--muted); }
+.agentium-combined-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.agentium-combined-legend i { width: 9px; height: 9px; border-radius: 50%; background: var(--ag); }
+.agentium-combined-legend b { color: var(--ag-ink); }
+@media (max-width: 720px) {
+  .agentium-combined { grid-template-columns: 1fr; padding: 16px; }
+  .agentium-combined-total { font-size: 28px; }
+  .agentium-combined-stats > div { flex: 1; min-width: 0; align-items: flex-start; padding: 8px 10px; }
+  .agentium-combined-num { font-size: 15px; overflow-wrap: anywhere; }
+}
