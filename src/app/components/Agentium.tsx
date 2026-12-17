@@ -144,7 +144,6 @@ export function Agentium({ notify }: { notify: Notify }) {
           );
         })}
       </div>
-      <p className="hint agentium-hint">Upload one or more <b>PDF, DOCX, XLSX or CSV</b> invoices into a company: the date, amount and tokens are read from each file. A spreadsheet with Date / Amount / Tokens columns adds one invoice per row. The same file can't be added twice.</p>
 
       {report && (
         <div className="agentium-report">
