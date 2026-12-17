@@ -742,30 +742,36 @@ tr.has-lines > td { border-bottom: none; }
 .agentium-wallet { font-size: 12px; color: var(--muted); }
 .agentium-table tr.agentium-edit input.agentium-wallet-input { min-width: 240px; font-family: var(--mono); font-size: 12px; }
 
-/* AGENTIUM combined total (all three companies): a compact card, left-aligned above the company boxes. */
-.agentium-combined { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 16px; width: 100%; max-width: 520px; box-sizing: border-box; margin-bottom: 14px; padding: 12px 16px; border-radius: 12px; border: 1px solid transparent;
-  background: linear-gradient(var(--panel), var(--panel)) padding-box, linear-gradient(110deg, #6366f1, #059669 50%, #ff6b00) border-box; box-shadow: 0 10px 24px -18px rgba(99, 102, 241, .8); overflow: hidden; }
-.agentium-combined::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(110deg, rgba(99, 102, 241, .13), rgba(5, 150, 105, .08) 50%, rgba(255, 107, 0, .12)); }
+/* AGENTIUM combined total: one slim full-width strip above the company boxes (wraps on narrow screens). */
+.agentium-combined { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; box-sizing: border-box; width: 100%; min-height: 52px; margin-bottom: 14px; padding: 10px 18px; border-radius: 12px; border: 1px solid transparent;
+  background: linear-gradient(var(--panel), var(--panel)) padding-box, linear-gradient(110deg, #6366f1, #059669 50%, #ff6b00) border-box; box-shadow: 0 10px 24px -20px rgba(99, 102, 241, .8); overflow: hidden; }
+.agentium-combined::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(110deg, rgba(99, 102, 241, .12), rgba(5, 150, 105, .07) 50%, rgba(255, 107, 0, .11)); }
 .agentium-combined > * { position: relative; }
-.agentium-combined-label { font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-.agentium-combined-total { margin-top: 2px; font-family: var(--mono); font-size: 24px; line-height: 1.15; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; word-break: break-all;
+.agentium-combined-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; flex: none; }
+.agentium-combined-label { font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.agentium-combined-total { font-family: var(--mono); font-size: 20px; line-height: 1.2; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; white-space: nowrap;
   background: linear-gradient(90deg, #818cf8, #a855f7 35%, #14b8a6 70%, #ff8a3d); -webkit-background-clip: text; background-clip: text; color: transparent; }
 :root[data-theme="light"] .agentium-combined-total { background-image: linear-gradient(90deg, #4f46e5, #9333ea 35%, #059669 70%, #ea580c); }
-.agentium-combined-range { margin-top: 1px; font-size: 12px; color: var(--muted); }
-.agentium-combined-stats { display: flex; gap: 6px; }
-.agentium-combined-stats > div { display: flex; flex-direction: column; align-items: flex-end; padding: 5px 9px; border-radius: 8px; background: color-mix(in srgb, var(--panel-2) 80%, transparent); border: 1px solid var(--line); }
-.agentium-combined-stats span:last-child { font-size: 9.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
-.agentium-combined-num { font-family: var(--mono); font-size: 13.5px; font-weight: 750; color: var(--text); font-variant-numeric: tabular-nums; }
-.agentium-combined-split { grid-column: 1 / -1; display: grid; gap: 6px; }
-.agentium-combined-bar { display: flex; height: 6px; border-radius: 999px; overflow: hidden; background: var(--line); }
+.agentium-combined-range { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.agentium-combined-split { display: flex; align-items: center; gap: 10px; flex: 1 0 auto; }
+.agentium-combined-bar { display: flex; flex: 1 1 48px; min-width: 48px; height: 6px; border-radius: 999px; overflow: hidden; background: var(--line); }
 .agentium-combined-bar span { background: linear-gradient(90deg, var(--ag), var(--ag-2)); }
 .agentium-combined-bar span + span { box-shadow: -2px 0 0 var(--panel); }
-.agentium-combined-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11px; color: var(--muted); }
-.agentium-combined-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.agentium-combined-legend { display: flex; flex-wrap: nowrap; gap: 2px 9px; flex: none; font-size: 10.5px; color: var(--muted); }
+.agentium-combined-legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .agentium-combined-legend i { width: 8px; height: 8px; border-radius: 50%; background: var(--ag); }
 .agentium-combined-legend b { color: var(--ag-ink); }
+.agentium-combined-legend em { font-style: normal; }
+/* Not enough room for the names beside everything else: coloured dot + share only (the name is in the tooltip). */
+@media (max-width: 1419px) { .agentium-combined-legend em { display: none; } }
+.agentium-combined-stats { display: flex; gap: 6px; flex: none; margin-left: auto; }
+.agentium-combined-stats span { display: inline-flex; align-items: baseline; gap: 5px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); background: color-mix(in srgb, var(--panel-2) 80%, transparent);
+  font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.agentium-combined-stats b { font-family: var(--mono); font-size: 13px; font-weight: 750; letter-spacing: 0; color: var(--text); font-variant-numeric: tabular-nums; }
 @media (max-width: 560px) {
-  .agentium-combined { grid-template-columns: 1fr; max-width: none; }
-  .agentium-combined-stats > div { flex: 1; min-width: 0; align-items: flex-start; }
-  .agentium-combined-num { overflow-wrap: anywhere; }
+  .agentium-combined-main { flex: 1 1 100%; }
+  .agentium-combined-split { flex-wrap: wrap; flex-basis: 100%; flex-shrink: 1; }
+  .agentium-combined-legend { flex-wrap: wrap; }
+  .agentium-combined-bar { flex-basis: 100%; }
+  .agentium-combined-stats { margin-left: 0; flex-wrap: wrap; }
 }

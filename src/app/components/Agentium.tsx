@@ -144,15 +144,9 @@ export function Agentium({ notify }: { notify: Notify }) {
 
       <section className="agentium-combined" aria-label="Combined total, all companies">
         <div className="agentium-combined-main">
-          <div className="agentium-combined-label">Combined grand total · all 3 companies</div>
-          <div className="agentium-combined-total">{combined ? showNumber(combined.total, true) : "…"}</div>
-          <div className="agentium-combined-range">
-            {!combined ? "…" : combined.from ? `${showDate(combined.from)} – ${showDate(combined.to)}` : "No invoices yet"}
-          </div>
-        </div>
-        <div className="agentium-combined-stats">
-          <div><span className="agentium-combined-num">{combined ? combined.count.toLocaleString("en-US") : "…"}</span><span>Invoices</span></div>
-          <div><span className="agentium-combined-num">{combined ? showNumber(combined.tokens) : "…"}</span><span>Tokens</span></div>
+          <span className="agentium-combined-label">Combined grand total</span>
+          <span className="agentium-combined-total">{combined ? showNumber(combined.total, true) : "…"}</span>
+          <span className="agentium-combined-range">{!combined ? "…" : combined.from ? `${showDate(combined.from)} – ${showDate(combined.to)}` : "No invoices yet"}</span>
         </div>
         {combined && combined.count > 0 && (
           <div className="agentium-combined-split">
@@ -160,10 +154,14 @@ export function Agentium({ notify }: { notify: Notify }) {
               {combined.shares.filter(x => x.pct > 0).map(x => <span key={x.id} className={`ag-${x.id}`} style={{ width: `${x.pct}%` }} />)}
             </div>
             <div className="agentium-combined-legend">
-              {combined.shares.map(x => <span key={x.id} className={`ag-${x.id}`}><i />{x.name} <b>{x.pct.toFixed(1)}%</b></span>)}
+              {combined.shares.map(x => <span key={x.id} className={`ag-${x.id}`} title={`${x.name} ${x.pct.toFixed(1)}%`}><i /><em>{x.name}</em><b>{x.pct.toFixed(1)}%</b></span>)}
             </div>
           </div>
         )}
+        <div className="agentium-combined-stats">
+          <span><b>{combined ? combined.count.toLocaleString("en-US") : "…"}</b> Invoices</span>
+          <span><b>{combined ? showNumber(combined.tokens) : "…"}</b> Tokens</span>
+        </div>
       </section>
 
       <div className="agentium-cards">
