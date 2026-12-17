@@ -233,6 +233,7 @@ const SCHEMA = [
 
 /** Columns added after the first release; created on start-up when missing. */
 const ADDED_COLUMNS: { table: string; column: string; ddl: string }[] = [
+  { table: "agentium_invoices", column: "wallet", ddl: "VARCHAR(120) NULL" },
   { table: "bots", column: "grid_model", ddl: "VARCHAR(20) NOT NULL DEFAULT 'step-grid'" },
   { table: "invoice_parties", column: "prefix", ddl: "VARCHAR(20) NOT NULL DEFAULT ''" },
   { table: "invoice_parties", column: "layout", ddl: "VARCHAR(20) NOT NULL DEFAULT 'classic'" },
@@ -744,11 +745,11 @@ export class MysqlStore implements Store {
     const num = (v: unknown) => (v === null || v === undefined ? null : new Decimal(String(v)).toFixed());
     return {
       id: Number(r.id), company: r.company as AgentiumInvoice["company"], date: r.d ? String(r.d) : null,
-      amount: num(r.amount), tokens: num(r.tokens), sourceFile: r.source_file === null ? null : String(r.source_file),
+      amount: num(r.amount), tokens: num(r.tokens), wallet: r.wallet ? String(r.wallet) : null, sourceFile: r.source_file === null ? null : String(r.source_file),
       fileHash: r.file_hash === null ? null : String(r.file_hash), createdAt: ms(r.created_at), updatedAt: ms(r.updated_at),
     };
   }
-  private static readonly AGENTIUM_COLS = "id, company, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS d, amount, tokens, source_file, file_hash, created_at, updated_at";
+  private static readonly AGENTIUM_COLS = "id, company, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS d, amount, tokens, wallet, source_file, file_hash, created_at, updated_at";
   async listAgentiumInvoices() {
     const [rows] = await this.pool.query<Row[]>(`SELECT ${MysqlStore.AGENTIUM_COLS} FROM agentium_invoices ORDER BY company, invoice_date IS NULL, invoice_date, id`);
     return rows.map(r => this.agentiumRow(r));
@@ -760,15 +761,15 @@ export class MysqlStore implements Store {
   async addAgentiumInvoice(r: AgentiumInvoiceInput) {
     const now = new Date();
     const [res] = await this.pool.execute<ResultSetHeader>(
-      "INSERT INTO agentium_invoices (company, invoice_date, amount, tokens, source_file, file_hash, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-      [r.company, r.date, r.amount, r.tokens, r.sourceFile, r.fileHash, now, now]);
+      "INSERT INTO agentium_invoices (company, invoice_date, amount, tokens, wallet, source_file, file_hash, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+      [r.company, r.date, r.amount, r.tokens, r.wallet, r.sourceFile, r.fileHash, now, now]);
     const row = await this.agentiumById(res.insertId);
     if (!row) throw new Error("Saved invoice not found");
     return row;
   }
-  async updateAgentiumInvoice(id: number, patch: Pick<AgentiumInvoice, "date" | "amount" | "tokens">) {
-    await this.pool.execute("UPDATE agentium_invoices SET invoice_date = ?, amount = ?, tokens = ?, updated_at = ? WHERE id = ?",
-      [patch.date, patch.amount, patch.tokens, new Date(), id]);
+  async updateAgentiumInvoice(id: number, patch: Pick<AgentiumInvoice, "date" | "amount" | "tokens" | "wallet">) {
+    await this.pool.execute("UPDATE agentium_invoices SET invoice_date = ?, amount = ?, tokens = ?, wallet = ?, updated_at = ? WHERE id = ?",
+      [patch.date, patch.amount, patch.tokens, patch.wallet, new Date(), id]);
     return this.agentiumById(id);
   }
   async deleteAgentiumInvoice(id: number) {

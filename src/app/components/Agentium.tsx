@@ -6,9 +6,11 @@ import type { AgentiumCompany, AgentiumInvoice, AgentiumState, AgentiumUploadRes
 import { api } from "../lib/client";
 
 type Notify = (kind: "ok" | "error", text: string) => void;
-interface Draft { date: string; amount: string; tokens: string }
-const emptyDraft = (): Draft => ({ date: "", amount: "", tokens: "" });
-const draftOf = (r: AgentiumInvoice): Draft => ({ date: r.date ?? "", amount: r.amount ?? "", tokens: r.tokens ?? "" });
+interface Draft { date: string; amount: string; tokens: string; wallet: string }
+const emptyDraft = (): Draft => ({ date: "", amount: "", tokens: "", wallet: "" });
+const draftOf = (r: AgentiumInvoice): Draft => ({ date: r.date ?? "", amount: r.amount ?? "", tokens: r.tokens ?? "", wallet: r.wallet ?? "" });
+/** "Aium62QYbdAC…nTAA" — the full address is in the tooltip. */
+const shortWallet = (w: string) => (w.length > 18 ? `${w.slice(0, 8)}…${w.slice(-6)}` : w);
 
 function readFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -100,6 +102,7 @@ export function Agentium({ notify }: { notify: Notify }) {
       <td><input type="date" value={draft.date} aria-label="Date" autoFocus onChange={e => setDraft(d => ({ ...d, date: e.target.value }))} onKeyDown={keys} /></td>
       <td><input inputMode="decimal" value={draft.amount} placeholder="0.00" aria-label="Amount" onChange={e => setDraft(d => ({ ...d, amount: e.target.value }))} onKeyDown={keys} /></td>
       <td><input inputMode="decimal" value={draft.tokens} placeholder="optional" aria-label="Tokens" onChange={e => setDraft(d => ({ ...d, tokens: e.target.value }))} onKeyDown={keys} /></td>
+      <td><input className="agentium-wallet-input" value={draft.wallet} placeholder="optional" aria-label="Wallet Address" spellCheck={false} autoComplete="off" onChange={e => setDraft(d => ({ ...d, wallet: e.target.value }))} onKeyDown={keys} /></td>
       <td className="agentium-file">{source}</td>
       <td className="agentium-actions">
         <button type="button" className="btn small primary" disabled={saving} onClick={() => void save()}>{saving ? "Saving…" : "Save"}</button>
@@ -114,6 +117,15 @@ export function Agentium({ notify }: { notify: Notify }) {
         {/* eslint-disable-next-line @next/next/no-img-element -- a small static logo */}
         <img className="agentium-logo" src="/brand/agentium-logo.png" alt="" width={202} height={143} />
         <h1 className="page-title">AGENTIUM</h1>
+        <span className="agentium-exports">
+          {state?.invoices.length ? <>
+            <a className="btn small agentium-export zip" href="/api/agentium/export/invoices.zip" download title="Every original invoice file, in AGENTIUM/<company>/ folders">⬇ Download All Invoices (.ZIP)</a>
+            <a className="btn small agentium-export xlsx" href="/api/agentium/export/master.xlsx" download title="AGENTIUM.xlsx — one sheet per company: Date, Amount, Tokens, Wallet Address">⬇ Download Master Excel (.XLSX)</a>
+          </> : <>
+            <button type="button" className="btn small agentium-export zip" disabled>⬇ Download All Invoices (.ZIP)</button>
+            <button type="button" className="btn small agentium-export xlsx" disabled>⬇ Download Master Excel (.XLSX)</button>
+          </>}
+        </span>
       </div>
 
       <div className="agentium-cards">
@@ -157,7 +169,7 @@ export function Agentium({ notify }: { notify: Notify }) {
                 <span className={`chip ${r.status === "added" ? "ok" : "warn"}`}>{r.status === "added" ? "Added" : r.status === "duplicate" ? "Duplicate" : "Not read"}</span>
                 <span className="agentium-report-file">{r.fileName}</span>
                 <span className="agentium-report-msg">{r.message}
-                  {r.added.length === 1 && ` · ${showDate(r.added[0].date)} · ${showNumber(r.added[0].amount, true)}${r.added[0].tokens ? ` · ${showNumber(r.added[0].tokens)} tokens` : ""}`}
+                  {r.added.length === 1 && ` · ${showDate(r.added[0].date)} · ${showNumber(r.added[0].amount, true)}${r.added[0].tokens ? ` · ${showNumber(r.added[0].tokens)} tokens` : ""}${r.added[0].wallet ? ` · wallet ${shortWallet(r.added[0].wallet)}` : ""}`}
                 </span>
                 {r.warnings.map((w, j) => <span key={j} className="hint warn agentium-report-warn">{w}</span>)}
               </li>
@@ -184,7 +196,7 @@ export function Agentium({ notify }: { notify: Notify }) {
 
         <div className="agentium-table">
           <table>
-            <thead><tr><th>#</th><th>Date</th><th className="num">Amount</th><th className="num">Tokens</th><th>Source File</th><th>Actions</th></tr></thead>
+            <thead><tr><th>#</th><th>Date</th><th className="num">Amount</th><th className="num">Tokens</th><th>Wallet Address</th><th>Source File</th><th>Actions</th></tr></thead>
             <tbody>
               {editing === "new" && editRow("new", "New", "Manual entry")}
               {rows.map((r, i) => editing === r.id ? editRow(r.id, String(i + 1), r.sourceFile ?? "Manual entry") : (
@@ -193,6 +205,7 @@ export function Agentium({ notify }: { notify: Notify }) {
                   <td>{r.date ? showDate(r.date) : <span className="chip warn">Missing</span>}</td>
                   <td className="num mono">{r.amount ? showNumber(r.amount, true) : <span className="chip warn">Missing</span>}</td>
                   <td className="num mono">{r.tokens ? showNumber(r.tokens) : "—"}</td>
+                  <td className="mono agentium-wallet" title={r.wallet ?? undefined}>{r.wallet ? shortWallet(r.wallet) : <span className="muted">—</span>}</td>
                   <td className="agentium-file">
                     {r.sourceFile && r.fileHash ? (
                       <span className="agentium-file-links">
@@ -210,7 +223,7 @@ export function Agentium({ notify }: { notify: Notify }) {
                 </tr>
               ))}
               {!rows.length && editing !== "new" && (
-                <tr><td colSpan={6} className="agentium-empty">{state ? `No invoices for ${companyName(company)} yet — upload one in its box above, or add one by hand.` : "Loading…"}</td></tr>
+                <tr><td colSpan={7} className="agentium-empty">{state ? `No invoices for ${companyName(company)} yet — upload one in its box above, or add one by hand.` : "Loading…"}</td></tr>
               )}
             </tbody>
             {rows.length > 0 && summary && (
@@ -218,7 +231,7 @@ export function Agentium({ notify }: { notify: Notify }) {
                 <td></td><td>Total</td>
                 <td className="num mono">{showNumber(summary.total, true)}</td>
                 <td className="num mono">{showNumber(summary.tokens)}</td>
-                <td colSpan={2}></td>
+                <td colSpan={3}></td>
               </tr></tfoot>
             )}
           </table>

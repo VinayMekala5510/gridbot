@@ -228,7 +228,7 @@ export interface Store {
   listAgentiumInvoices(): Promise<AgentiumInvoice[]>;
   addAgentiumInvoice(r: AgentiumInvoiceInput): Promise<AgentiumInvoice>;
   /** Changes date / amount / tokens of one invoice; null when there is no such invoice. */
-  updateAgentiumInvoice(id: number, patch: Pick<AgentiumInvoice, "date" | "amount" | "tokens">): Promise<AgentiumInvoice | null>;
+  updateAgentiumInvoice(id: number, patch: Pick<AgentiumInvoice, "date" | "amount" | "tokens" | "wallet">): Promise<AgentiumInvoice | null>;
   deleteAgentiumInvoice(id: number): Promise<boolean>;
   /** Original uploaded invoice files, one per SHA-256 (rows of the same file share it). */
   getAgentiumFile(hash: string): Promise<AgentiumFile | null>;

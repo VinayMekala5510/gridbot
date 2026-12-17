@@ -16,6 +16,8 @@ export interface AgentiumInvoice {
   date: string | null;
   amount: string | null;
   tokens: string | null;
+  /** Payment wallet address (SOL / TRX / EVM / BTC) read from the invoice or typed in. */
+  wallet: string | null;
   /** Uploaded file name, or null for a manual entry. */
   sourceFile: string | null;
   /** SHA-256 of the uploaded file (blocks uploading the same file twice). */

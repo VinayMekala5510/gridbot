@@ -224,7 +224,7 @@ export class MemoryStore implements Store {
     this.agentium.push(row);
     return { ...row };
   }
-  async updateAgentiumInvoice(id: number, patch: Pick<AgentiumInvoice, "date" | "amount" | "tokens">) {
+  async updateAgentiumInvoice(id: number, patch: Pick<AgentiumInvoice, "date" | "amount" | "tokens" | "wallet">) {
     const row = this.agentium.find(r => r.id === id);
     if (!row) return null;
     Object.assign(row, patch, { updatedAt: Date.now() });

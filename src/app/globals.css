@@ -731,3 +731,13 @@ tr.has-lines > td { border-bottom: none; }
 .agentium-file-links a { color: var(--ag-ink); }
 .agentium-dl { padding: 1px 8px; border-radius: 999px; border: 1px solid rgba(var(--ag-rgb), .45); }
 .agentium-dl:hover { background: rgba(var(--ag-rgb), .12); text-decoration: none !important; }
+
+/* AGENTIUM master exports and wallet column */
+.agentium-exports { display: inline-flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.agentium-export.agentium-export { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; height: 32px; padding: 0 14px; border: 0; color: #fff; font-weight: 700; text-decoration: none; line-height: 1; transition: transform .15s, box-shadow .15s, filter .15s; }
+.agentium-export.zip { background: linear-gradient(135deg, #6366f1, #a855f7); box-shadow: 0 6px 16px -8px rgba(99, 102, 241, .9); }
+.agentium-export.xlsx { background: linear-gradient(135deg, #059669, #14b8a6); box-shadow: 0 6px 16px -8px rgba(5, 150, 105, .9); }
+.agentium-export:not(:disabled):hover { transform: translateY(-1px); filter: brightness(1.08); }
+.agentium-export:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
+.agentium-wallet { font-size: 12px; color: var(--muted); }
+.agentium-table tr.agentium-edit input.agentium-wallet-input { min-width: 240px; font-family: var(--mono); font-size: 12px; }

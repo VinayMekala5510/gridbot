@@ -12,7 +12,7 @@ interface Cell { text: string; x: number }
 /** One line of the document (a PDF text line, a table row, a paragraph). */
 type Line = Cell[];
 
-export interface Extracted { date: string | null; amount: string | null; tokens: string | null }
+export interface Extracted { date: string | null; amount: string | null; tokens: string | null; wallet: string | null }
 export interface ExtractResult { records: Extracted[]; warnings: string[] }
 
 const COL = 1000;
@@ -165,7 +165,7 @@ export function findTokens(text: string): string | null {
 
 // ---------- labels ----------
 
-type Field = keyof Extracted;
+type Field = "date" | "amount" | "tokens";
 interface Label { re: RegExp; rank: number; skip?: RegExp }
 /** Lower rank wins. "skip" rejects cells that match the label but mean something else. */
 const LABELS: Record<Field, Label[]> = {
@@ -261,7 +261,43 @@ export function extractFromLines(lines: Line[], allowSerial = false): Extracted 
     const m = new RegExp(`(${GROUPED}|\\d+(?:\\.\\d+)?\\s*[kmb]?)\\s*tokens?\\b`, "iu").exec(all);
     if (m) tokens = findTokens(m[1]);
   }
-  return { date, amount, tokens };
+  return { date, amount, tokens, wallet: findWalletIn(lines) };
+}
+
+// ---------- wallet address ----------
+
+const B58 = "[1-9A-HJ-NP-Za-km-z]";
+/** Formats that can't be mistaken for anything else: EVM, TRON, BTC bech32. */
+const SURE_WALLET = new RegExp(`^(0x[0-9a-fA-F]{40}|T${B58}{33}|bc1[02-9ac-hj-np-z]{11,71})$`, "u");
+/** Solana (32–44) and legacy BTC (1… / 3…, 26–35): base58 with digits and both cases — trusted only beside a wallet label. */
+const BASE58_WALLET = new RegExp(`^${B58}{26,44}$`, "u");
+const WALLET_LABEL = /\b(wallet|address|pay(ment)?\s*to|recipient|beneficiary|deposit|receiving)\b/iu;
+
+/** The first wallet address in some text (`labelled` also accepts Solana / legacy BTC). */
+export function findWallet(text: string, labelled = true): string | null {
+  for (const raw of text.split(/[\s|,;()[\]<>"']+/u)) {
+    const w = raw.replace(/^[:#.-]+|[:.]+$/gu, "");
+    if (SURE_WALLET.test(w)) return w;
+    if (labelled && BASE58_WALLET.test(w) && /\d/u.test(w) && /[a-z]/u.test(w) && /[A-Z]/u.test(w)) return w;
+  }
+  return null;
+}
+
+/** A wallet next to (or under) a "Wallet" / "Address" / "Pay to" label; else an unmistakable address anywhere. */
+function findWalletIn(lines: Line[]): string | null {
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    for (let ci = 0; ci < line.length; ci++) {
+      const hit = WALLET_LABEL.exec(line[ci].text);
+      if (!hit) continue;
+      const found = findWallet(line[ci].text.slice(hit.index + hit[0].length))
+        ?? line.slice(ci + 1, ci + 3).map(c => findWallet(c.text)).find(Boolean)
+        ?? (lines[li + 1] ? findWallet(lines[li + 1].map(c => c.text).join(" ")) : null);
+      if (found) return found;
+    }
+  }
+  for (const line of lines) for (const c of line) { const w = findWallet(c.text, false); if (w) return w; }
+  return null;
 }
 
 // ---------- spreadsheets that list many invoices ----------
@@ -284,11 +320,13 @@ function sheetList(rows: string[][]): Extracted[] | null {
       return -1;
     };
     const dc = col("date"), ac = col("amount"), tc = col("tokens");
+    const wc = head.findIndex(c => WALLET_LABEL.test(c));
     if (dc < 0 || ac < 0 || dc === ac) continue;
     const records = rows.slice(h + 1).map(r => ({
       date: findDate(String(r[dc] ?? ""), true),
       amount: findAmount(String(r[ac] ?? "")),
       tokens: tc >= 0 && tc !== ac ? findTokens(String(r[tc] ?? "")) : null,
+      wallet: wc >= 0 ? findWallet(String(r[wc] ?? "")) : null,
     })).filter(r => r.date && (r.amount || r.tokens));
     if (records.length >= 2) return records;
   }

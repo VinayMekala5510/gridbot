@@ -150,6 +150,7 @@ const agentiumUploadSchema = z.object({ company: z.string().max(40), fileName: z
 const agentiumRowSchema = z.object({
   company: z.string().max(40).optional(),
   date: z.string().max(40).nullable().optional(), amount: z.string().max(60).nullable().optional(), tokens: z.string().max(60).nullable().optional(),
+  wallet: z.string().max(200).nullable().optional(),
 });
 const billingUploadSchema = z.object({ fileName: z.string().max(200).default(""), data: z.string().min(1).max(INVOICE_BODY) });
 
@@ -449,6 +450,15 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
         const one = /^\/api\/agentium\/invoices\/(\d+)$/u.exec(path);
         if (one && method === "POST") return send(res, 200, await ag.update(Number(one[1]), parse(agentiumRowSchema, await readJson(req)))), true;
         if (one && method === "DELETE") return await ag.remove(Number(one[1])), send(res, 200, { ok: true }), true;
+        // One-click exports: every original file in company folders, and one workbook with a sheet per company.
+        if (method === "GET" && path === "/api/agentium/export/invoices.zip") {
+          const z = await ag.zip();
+          return sendFile(res, z.fileName, "application/zip", z.data), true;
+        }
+        if (method === "GET" && path === "/api/agentium/export/master.xlsx") {
+          const x = await ag.masterXlsx();
+          return sendFile(res, x.fileName, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", x.data), true;
+        }
         const csv = /^\/api\/agentium\/([a-z]+)\.csv$/u.exec(path);
         if (csv && method === "GET") {
           const file = await ag.csv(csv[1]);

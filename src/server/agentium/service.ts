@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import Decimal from "decimal.js";
+import JSZip from "jszip";
+import { looksLikeWallet } from "../../shared/invoices";
+import { writeWorkbook, type BookCell } from "../invoices/sheet";
 import { AGENTIUM_COMPANIES, AGENTIUM_MAX_FILE, companyName, isAgentiumCompany, showDate } from "../../shared/agentium";
 import type { AgentiumCompany, AgentiumInvoice, AgentiumState, AgentiumSummary, AgentiumUploadResult } from "../../shared/agentium";
 import type { Store } from "../store/types";
@@ -28,6 +31,14 @@ function cleanDate(raw: unknown): string | null {
   return d;
 }
 
+/** A typed wallet address; "" → null. */
+function cleanWalletInput(raw: unknown): string | null {
+  const w = raw === null || raw === undefined ? "" : String(raw).trim();
+  if (!w) return null;
+  if (w.length > 120 || /\s/u.test(w) || !looksLikeWallet(w)) throw new AgentiumError("Wallet address doesn't look like a SOL / TRX / EVM / BTC address");
+  return w;
+}
+
 /** Content type of a stored invoice file, from its name. */
 export function invoiceMime(fileName: string): string {
   const ext = fileName.toLowerCase().split(".").pop();
@@ -42,6 +53,31 @@ const sum = (values: (string | null)[]) => values.reduce((t, v) => (v ? t.plus(v
 
 export class AgentiumService {
   constructor(private readonly store: Store) {}
+  private walletsFilled: Promise<void> | null = null;
+
+  /**
+   * Once per server start: rows saved before wallet addresses were read get theirs from the stored original file
+   * (a one-invoice file → its wallet; a list → the record with the same date and amount).
+   */
+  private fillWallets(): Promise<void> {
+    this.walletsFilled ??= (async () => {
+      const rows = (await this.store.listAgentiumInvoices()).filter(r => !r.wallet && r.fileHash);
+      for (const hash of new Set(rows.map(r => r.fileHash as string))) {
+        try {
+          const file = await this.store.getAgentiumFile(hash);
+          if (!file) continue;
+          const mine = rows.filter(r => r.fileHash === hash);
+          const recs = (await extractInvoices(file.fileName, file.data)).records;
+          for (const r of mine) {
+            const rec = recs.length === 1 && mine.length === 1 ? recs[0]
+              : recs.find(x => x.date === r.date && !!x.amount && !!r.amount && new Decimal(x.amount).eq(r.amount));
+            if (rec?.wallet) await this.store.updateAgentiumInvoice(r.id, { date: r.date, amount: r.amount, tokens: r.tokens, wallet: rec.wallet });
+          }
+        } catch { /* unreadable now: leave it */ }
+      }
+    })().catch(() => {});
+    return this.walletsFilled;
+  }
 
   private company(id: unknown): AgentiumCompany {
     if (!isAgentiumCompany(id)) throw new AgentiumError("Unknown company");
@@ -49,6 +85,7 @@ export class AgentiumService {
   }
 
   async state(): Promise<AgentiumState> {
+    await this.fillWallets();
     const invoices = await this.store.listAgentiumInvoices();
     const summaries: AgentiumSummary[] = AGENTIUM_COMPANIES.map(c => {
       const mine = invoices.filter(i => i.company === c.id);
@@ -93,25 +130,30 @@ export class AgentiumService {
       // The same date and amount already saved for this company is probably the same invoice in another file.
       const twin = existing.concat(added).find(i => i.company === company && i.date && i.date === r.date && i.amount && r.amount && new Decimal(i.amount).eq(r.amount));
       if (twin) warnings.push(`An invoice of ${r.amount} on ${showDate(r.date)} was already saved${twin.sourceFile ? ` (${twin.sourceFile})` : ""} — check it is not the same one`);
-      added.push(await this.store.addAgentiumInvoice({ company, date: r.date, amount: r.amount, tokens: r.tokens, sourceFile: name, fileHash: hash }));
+      added.push(await this.store.addAgentiumInvoice({ company, date: r.date, amount: r.amount, tokens: r.tokens, wallet: r.wallet, sourceFile: name, fileHash: hash }));
     }
     return { fileName: name, status: "added", added, message: `${added.length} invoice${added.length === 1 ? "" : "s"} added`, warnings };
   }
 
   /** A typed-in invoice (no file). */
-  async add(companyId: unknown, v: { date?: unknown; amount?: unknown; tokens?: unknown }): Promise<AgentiumInvoice> {
+  async add(companyId: unknown, v: { date?: unknown; amount?: unknown; tokens?: unknown; wallet?: unknown }): Promise<AgentiumInvoice> {
     const company = this.company(companyId);
     const date = cleanDate(v.date), amount = cleanNumber(v.amount, "Amount"), tokens = cleanNumber(v.tokens, "Tokens");
+    const wallet = cleanWalletInput(v.wallet);
     if (!date) throw new AgentiumError("Enter the invoice date");
     if (!amount) throw new AgentiumError("Enter the amount");
-    return this.store.addAgentiumInvoice({ company, date, amount, tokens, sourceFile: null, fileHash: null });
+    return this.store.addAgentiumInvoice({ company, date, amount, tokens, wallet, sourceFile: null, fileHash: null });
   }
 
-  async update(id: number, v: { date?: unknown; amount?: unknown; tokens?: unknown }): Promise<AgentiumInvoice> {
+  /** Saves an edited row. A missing `wallet` keeps the saved one; "" clears it. */
+  async update(id: number, v: { date?: unknown; amount?: unknown; tokens?: unknown; wallet?: unknown }): Promise<AgentiumInvoice> {
     const date = cleanDate(v.date), amount = cleanNumber(v.amount, "Amount"), tokens = cleanNumber(v.tokens, "Tokens");
     if (!date) throw new AgentiumError("Enter the invoice date");
     if (!amount) throw new AgentiumError("Enter the amount");
-    const row = await this.store.updateAgentiumInvoice(id, { date, amount, tokens });
+    const current = (await this.store.listAgentiumInvoices()).find(i => i.id === id);
+    if (!current) throw new AgentiumError("This invoice no longer exists");
+    const wallet = v.wallet === undefined ? current.wallet : cleanWalletInput(v.wallet);
+    const row = await this.store.updateAgentiumInvoice(id, { date, amount, tokens, wallet });
     if (!row) throw new AgentiumError("This invoice no longer exists");
     return row;
   }
@@ -144,6 +186,61 @@ export class AgentiumService {
     const stamp = new Date().toISOString().slice(0, 10);
     return { fileName: `${companyName(company).replace(/\./gu, "-")}-invoices-${stamp}.csv`, data: Buffer.from(lines.join("\r\n") + "\r\n", "utf8") };
   }
+
+  /** Every stored original invoice file: AGENTIUM/<COMPANY>/<file>, one folder per company (empty ones too). */
+  async zip(): Promise<{ fileName: string; data: Buffer; files: number }> {
+    const rows = sortInvoices(await this.store.listAgentiumInvoices());
+    const zip = new JSZip();
+    const root = zip.folder("AGENTIUM")!;
+    let files = 0;
+    for (const c of AGENTIUM_COMPANIES) {
+      const dir = root.folder(c.name)!;
+      const used = new Set<string>(), seen = new Set<string>();
+      for (const r of rows) {
+        if (r.company !== c.id || !r.fileHash || seen.has(r.fileHash)) continue;
+        seen.add(r.fileHash);
+        const file = await this.store.getAgentiumFile(r.fileHash);
+        if (!file) continue;
+        dir.file(uniqueName(r.sourceFile ?? file.fileName, used), file.data, { date: new Date(file.createdAt) });
+        files++;
+      }
+    }
+    const data = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
+    return { fileName: "AGENTIUM.zip", data, files };
+  }
+
+  /** AGENTIUM.xlsx: one sheet per company with Date | Amount | Tokens | Wallet Address, oldest first, and a total row. */
+  async masterXlsx(): Promise<{ fileName: string; data: Buffer }> {
+    await this.fillWallets();
+    const all = sortInvoices(await this.store.listAgentiumInvoices());
+    const sheets = AGENTIUM_COMPANIES.map(c => {
+      const mine = all.filter(i => i.company === c.id);
+      const body: BookCell[][] = mine.map(i => [
+        i.date ? { num: i.date, fmt: "date" } : "",
+        i.amount ? { num: i.amount, fmt: "money" } : "",
+        i.tokens ? { num: i.tokens, fmt: "int" } : "",
+        i.wallet ?? "",
+      ]);
+      const last = body.length + 1;
+      const total: BookCell[] = [
+        { text: "Total", total: true },
+        { num: sum(mine.map(i => i.amount)), fmt: "money", total: true, sum: [2, last] },
+        { num: sum(mine.map(i => i.tokens)), fmt: "int", total: true, sum: [2, last] },
+        { text: "", total: true },
+      ];
+      return { name: c.name, widths: [14, 18, 20, 50], rows: [["Date", "Amount", "Tokens", "Wallet Address"], ...body, total] };
+    });
+    return { fileName: "AGENTIUM.xlsx", data: await writeWorkbook(sheets) };
+  }
+}
+
+/** Names inside one folder stay unique: "a.pdf", "a (2).pdf", … */
+function uniqueName(name: string, used: Set<string>): string {
+  const safe = name.replace(/[\\/:*?"<>|\u0000-\u001f]/gu, "_").trim() || "invoice";
+  let out = safe;
+  for (let n = 2; used.has(out.toLowerCase()); n++) out = safe.replace(/(\.[^.]*)?$/u, m => ` (${n})${m}`);
+  used.add(out.toLowerCase());
+  return out;
 }
 
 /** Oldest first; undated invoices last; then in the order they were added. */

@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AlignmentType, Document, Packer, Paragraph, Table, TableCell, TableRow, TabStopType, TextRun, WidthType } from "docx";
 import { showDate, showNumber } from "../src/shared/agentium";
-import { extractInvoices, findAmount, findDate, findTokens } from "../src/server/agentium/extract";
+import { extractInvoices, findAmount, findDate, findTokens, findWallet } from "../src/server/agentium/extract";
 import { AgentiumError, AgentiumService } from "../src/server/agentium/service";
-import { writeXlsx } from "../src/server/invoices/sheet";
+import JSZip from "jszip";
+import { readXlsx, writeXlsx } from "../src/server/invoices/sheet";
 import { MemoryStore } from "../src/server/store/memory";
 
 /** A one-page PDF with Helvetica text runs at [x, y, size, text]. */
@@ -63,10 +64,10 @@ test("agentium: dates, amounts and token counts in many spellings", () => {
 });
 
 test("agentium: reads Date, Amount and Tokens from PDF layouts", async () => {
-  assert.deepEqual((await extractInvoices("ag.pdf", PDF_COLUMNS)).records, [{ date: "2026-12-15", amount: "2450.75", tokens: "1250000" }]);
-  assert.deepEqual((await extractInvoices("fx.pdf", PDF_INLINE)).records, [{ date: "2026-12-03", amount: "1020", tokens: "850000" }]);
+  assert.deepEqual((await extractInvoices("ag.pdf", PDF_COLUMNS)).records, [{ date: "2026-12-15", amount: "2450.75", tokens: "1250000", wallet: null }]);
+  assert.deepEqual((await extractInvoices("fx.pdf", PDF_INLINE)).records, [{ date: "2026-12-03", amount: "1020", tokens: "850000", wallet: null }]);
   const partial = await extractInvoices("st.pdf", PDF_NO_AMOUNT);
-  assert.deepEqual(partial.records, [{ date: "2026-12-01", amount: null, tokens: "42000" }]);
+  assert.deepEqual(partial.records, [{ date: "2026-12-01", amount: null, tokens: "42000", wallet: null }]);
   assert.match(partial.warnings[0], /Amount not found/u);
   await assert.rejects(extractInvoices("blank.pdf", textPdf([[50, 780, 12, "Hello"]])), /No invoice date or amount/u);
   await assert.rejects(extractInvoices("bad.pdf", Buffer.from("%PDF-1.4 not really")), /could not be opened/u);
@@ -84,7 +85,7 @@ test("agentium: reads a Word invoice (tab-separated lines and a table)", async (
     new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun("Total Due: ₹ 45,500.00")] }),
   ] }] });
   const data = await Packer.toBuffer(doc);
-  assert.deepEqual((await extractInvoices("mc.docx", Buffer.from(data))).records, [{ date: "2026-12-07", amount: "45500", tokens: "300000" }]);
+  assert.deepEqual((await extractInvoices("mc.docx", Buffer.from(data))).records, [{ date: "2026-12-07", amount: "45500", tokens: "300000", wallet: null }]);
   await assert.rejects(extractInvoices("x.docx", Buffer.from("not a zip")), /not a valid \.docx/u);
   await assert.rejects(extractInvoices("old.doc", Buffer.from("x")), /save it as \.docx/u);
 });
@@ -94,21 +95,21 @@ test("agentium: spreadsheets — one invoice laid out as labels, or a list with 
     ["AGNTROYALE"], ["Invoice Date", "46006"], ["Invoice No", "R-77"], [""], ["Item", "Tokens", "Amount"],
     ["Agents", "75000", "300"], ["Total Amount", "", "300"],
   ], [20, 12, 12]);
-  assert.deepEqual((await extractInvoices("one.xlsx", single)).records, [{ date: "2025-12-15", amount: "300", tokens: "75000" }]);
+  assert.deepEqual((await extractInvoices("one.xlsx", single)).records, [{ date: "2025-12-15", amount: "300", tokens: "75000", wallet: null }]);
 
   const list = await writeXlsx("Invoices", [
     ["Date", "Amount", "Tokens"], ["2026-12-01", "100.50", "1000"], ["02/12/2026", "1,200", "2,000"], ["", "", ""], ["2026-12-03", "50", ""],
   ], [12, 12, 12]);
   const many = await extractInvoices("list.xlsx", list);
   assert.deepEqual(many.records, [
-    { date: "2026-12-01", amount: "100.5", tokens: "1000" },
-    { date: "2026-12-02", amount: "1200", tokens: "2000" },
-    { date: "2026-12-03", amount: "50", tokens: null },
+    { date: "2026-12-01", amount: "100.5", tokens: "1000", wallet: null },
+    { date: "2026-12-02", amount: "1200", tokens: "2000", wallet: null },
+    { date: "2026-12-03", amount: "50", tokens: null, wallet: null },
   ]);
   const csv = Buffer.from("Invoice Date;Total;Tokens\n2026-11-30;75.25;500\n2026-12-01;80;600\n");
   assert.equal((await extractInvoices("list.csv", csv)).records.length, 2);
   const csvOne = Buffer.from("Invoice Date,2026-12-09\nTokens used,9000\nAmount Due,USD 90\n");
-  assert.deepEqual((await extractInvoices("one.csv", csvOne)).records, [{ date: "2026-12-09", amount: "90", tokens: "9000" }]);
+  assert.deepEqual((await extractInvoices("one.csv", csvOne)).records, [{ date: "2026-12-09", amount: "90", tokens: "9000", wallet: null }]);
   await assert.rejects(extractInvoices("x.txt", Buffer.from("hi")), /Upload a \.pdf, \.docx, \.xlsx or \.csv/u);
 });
 
@@ -203,4 +204,97 @@ test("agentium: the original file is kept, served per row, and removed with its 
   await svc.remove(pdf.id);
   assert.equal(store.agentiumFiles.size, 0);
   await assert.rejects(svc.file(pdf.id), /no longer exists/u);
+});
+
+const SOL = "Aium62QYbdAC4ZBFStvx8uyeuGLTAodpYsVcyMsbnTAA";
+const EVM = "0x52908400098527886E0F7030069857D2E4169EE7";
+const TRX = "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE";
+
+test("agentium: wallet addresses — labelled Solana, unmistakable EVM / TRON / BTC anywhere, nothing else", async () => {
+  assert.equal(findWallet(`Recipient Wallet: ${SOL}`), SOL);
+  assert.equal(findWallet(`pay ${EVM}.`, false), EVM);
+  assert.equal(findWallet(`(${TRX})`, false), TRX);
+  assert.equal(findWallet("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", false), "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
+  assert.equal(findWallet(SOL, false), null, "an unlabelled base58 string could be anything");
+  assert.equal(findWallet("32 N Gould St, Sheridan, WY 82801"), null);
+  assert.equal(findWallet("AG-AR-2026-009 INVOICENUMBERWITHOUTDIGITSXXXXXXXXXXXXXX"), null);
+
+  // The layout of the real Agentium invoices: label and wallet in two cells of one line.
+  const agentium = textPdf([
+    [40, 800, 16, "AGENTIUM, CORP"], [420, 800, 16, "INVOICE"],
+    [40, 760, 10, "Invoice Date"], [160, 760, 10, "December 17, 2026"],
+    [40, 740, 10, "Payment Due"], [160, 740, 10, "December 18, 2026, 00:09 UTC"],
+    [40, 700, 10, "Payment Mode"], [160, 700, 10, "Cryptocurrency - USDT / USDC"], [330, 700, 10, "Total Tokens Used"], [470, 700, 10, "168,539,100"],
+    [40, 680, 10, "Blockchain Network"], [160, 680, 10, "Solana"], [330, 680, 10, "Subtotal"], [470, 680, 10, "$3,033.70"],
+    [40, 660, 10, "Recipient Wallet"], [160, 660, 10, SOL],
+    [40, 630, 12, "TOTAL AMOUNT DUE"], [400, 630, 12, "USD $3,033.70"],
+  ]);
+  assert.deepEqual((await extractInvoices("AG-AR-2026-12-17.pdf", agentium)).records,
+    [{ date: "2026-12-17", amount: "3033.7", tokens: "168539100", wallet: SOL }]);
+  // A list with a wallet column.
+  const csv = Buffer.from(`Date,Amount,Tokens,Wallet Address\n2026-12-01,10,100,${TRX}\n2026-12-02,20,200,\n`);
+  assert.deepEqual((await extractInvoices("l.csv", csv)).records.map(r => r.wallet), [TRX, null]);
+});
+
+test("agentium: wallet is saved, editable, validated, and filled in for rows saved before", async () => {
+  const store = new MemoryStore();
+  const svc = new AgentiumService(store);
+  const pdf = textPdf([[50, 750, 11, "Invoice Date: 2026-12-05"], [50, 730, 11, "Total: $50"], [50, 710, 11, `Wallet Address: ${EVM}`]]);
+  const row = (await svc.upload("fenaxa", "w.pdf", pdf.toString("base64"))).added[0];
+  assert.equal(row.wallet, EVM);
+  assert.equal((await svc.update(row.id, { date: "2026-12-05", amount: "50" })).wallet, EVM, "no wallet in the edit keeps it");
+  assert.equal((await svc.update(row.id, { date: "2026-12-05", amount: "50", wallet: ` ${TRX} ` })).wallet, TRX);
+  assert.equal((await svc.update(row.id, { date: "2026-12-05", amount: "50", wallet: "" })).wallet, null);
+  await assert.rejects(svc.update(row.id, { date: "2026-12-05", amount: "50", wallet: "my wallet" }), /doesn't look like/u);
+  assert.equal((await svc.add("mycreator", { date: "2026-12-06", amount: "5", wallet: SOL })).wallet, SOL);
+
+  // A row saved before wallets were read gets it from its stored file on the next load.
+  const old = new MemoryStore();
+  const bytes = textPdf([[50, 750, 11, "Invoice Date: 2026-12-07"], [50, 730, 11, "Total: $70"], [50, 710, 11, `Recipient Wallet: ${SOL}`]]);
+  await old.saveAgentiumFile("h1", { fileName: "old.pdf", mime: "application/pdf", data: bytes });
+  await old.addAgentiumInvoice({ company: "agntroyale", date: "2026-12-07", amount: "70", tokens: null, wallet: null, sourceFile: "old.pdf", fileHash: "h1" });
+  assert.equal((await new AgentiumService(old).state()).invoices[0].wallet, SOL);
+});
+
+test("agentium: Download All Invoices (.ZIP) and Download Master Excel (.XLSX)", async () => {
+  const svc = new AgentiumService(new MemoryStore());
+  const b64 = (b: Buffer) => b.toString("base64");
+  const a = textPdf([[50, 750, 11, "Invoice Date: 2026-12-10"], [50, 730, 11, "Total: $1,000.50"], [50, 710, 11, `Recipient Wallet: ${SOL}`], [50, 690, 11, "Tokens used: 5,000"]]);
+  const b = textPdf([[50, 750, 11, "Invoice Date: 2026-12-09"], [50, 730, 11, "Total: $99.50"]]);
+  await svc.upload("agntroyale", "inv.pdf", b64(a));
+  await svc.upload("agntroyale", "inv.pdf", b64(b)); // same name, different file
+  const list = await writeXlsx("L", [["Date", "Amount", "Tokens"], ["2026-12-01", "10", "1"], ["2026-12-02", "20", "2"]], [10, 10, 10]);
+  await svc.upload("fenaxa", "week.xlsx", b64(list));
+  await svc.add("fenaxa", { date: "2026-11-30", amount: "5" });
+
+  const z = await svc.zip();
+  assert.equal(z.fileName, "AGENTIUM.zip");
+  assert.equal(z.files, 3, "the 2-row spreadsheet is one file; manual rows have none");
+  const zip = await JSZip.loadAsync(z.data);
+  const names = Object.keys(zip.files).sort();
+  assert.deepEqual(names, ["AGENTIUM/", "AGENTIUM/AGNTROYALE/", "AGENTIUM/AGNTROYALE/inv (2).pdf", "AGENTIUM/AGNTROYALE/inv.pdf",
+    "AGENTIUM/FENAXA.IO/", "AGENTIUM/FENAXA.IO/week.xlsx", "AGENTIUM/MYCREATOR.FUN/"]);
+  // Files are in date order: the 9 Dec invoice keeps the plain name.
+  assert.ok((await zip.file("AGENTIUM/AGNTROYALE/inv.pdf")!.async("nodebuffer")).equals(b));
+  assert.ok((await zip.file("AGENTIUM/FENAXA.IO/week.xlsx")!.async("nodebuffer")).equals(list));
+
+  const x = await svc.masterXlsx();
+  assert.equal(x.fileName, "AGENTIUM.xlsx");
+  const book = await JSZip.loadAsync(x.data);
+  const wb = await book.file("xl/workbook.xml")!.async("string");
+  assert.deepEqual([...wb.matchAll(/<sheet name="([^"]+)"/gu)].map(m => m[1]), ["AGNTROYALE", "FENAXA.IO", "MYCREATOR.FUN"]);
+  const s1 = await book.file("xl/worksheets/sheet1.xml")!.async("string");
+  assert.match(s1, /<t xml:space="preserve">Date<\/t>.*Amount.*Tokens.*Wallet Address/u);
+  assert.match(s1, /<f>SUM\(B2:B3\)<\/f><v>1100<\/v>/u, "total row sums the amounts");
+  assert.match(s1, /<f>SUM\(C2:C3\)<\/f><v>5000<\/v>/u);
+  assert.ok(s1.indexOf("<v>99.5</v>") < s1.indexOf("<v>1000.5</v>"), "oldest first");
+  assert.match(s1, new RegExp(SOL, "u"));
+  // Excel opens it: the first sheet reads back as a table (dates as serial numbers).
+  const rows = await readXlsx(x.data);
+  assert.deepEqual(rows[0], ["Date", "Amount", "Tokens", "Wallet Address"]);
+  assert.deepEqual(rows.slice(1).map(r => r.slice(0, 3)), [["46365", "99.5", ""], ["46366", "1000.5", "5000"], ["Total", "1100", "5000"]]);
+  const s2 = await book.file("xl/worksheets/sheet2.xml")!.async("string");
+  assert.match(s2, /SUM\(B2:B4\)<\/f><v>35<\/v>/u);
+  const s3 = await book.file("xl/worksheets/sheet3.xml")!.async("string");
+  assert.match(s3, /Total.*<v>0<\/v>/u, "an empty company still has its header and a zero total");
 });
