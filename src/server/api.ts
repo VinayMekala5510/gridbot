@@ -10,6 +10,7 @@ import { TelegramError } from "./telegram";
 import { BotManager, UserError } from "./engine/manager";
 import { InvoiceError } from "./invoices/service";
 import { BillingError } from "./billing/service";
+import { AgentiumError } from "./agentium/service";
 import { message } from "./engine/grid";
 
 const MAX_BODY = 32 * 1024;
@@ -145,6 +146,11 @@ const uploadSchema = z.object({
   vendorId: z.number().int().positive().nullable().default(null),
 });
 
+const agentiumUploadSchema = z.object({ company: z.string().max(40), fileName: z.string().max(200), data: z.string().min(1).max(INVOICE_BODY) });
+const agentiumRowSchema = z.object({
+  company: z.string().max(40).optional(),
+  date: z.string().max(40).nullable().optional(), amount: z.string().max(60).nullable().optional(), tokens: z.string().max(60).nullable().optional(),
+});
 const billingUploadSchema = z.object({ fileName: z.string().max(200).default(""), data: z.string().min(1).max(INVOICE_BODY) });
 
 async function readJson(req: IncomingMessage, max = MAX_BODY): Promise<unknown> {
@@ -407,6 +413,49 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
         }
       } catch (err) {
         if (err instanceof InvoiceError) throw new UserError(err.message);
+        throw err;
+      }
+    }
+
+    if (path === "/api/agentium" || path.startsWith("/api/agentium/")) {
+      const ag = manager.agentium;
+      try {
+        if (method === "GET" && path === "/api/agentium") return send(res, 200, await ag.state()), true;
+        if (method === "POST" && path === "/api/agentium/upload") {
+          const body = parse(agentiumUploadSchema, await readJson(req, INVOICE_BODY));
+          return send(res, 200, await ag.upload(body.company, body.fileName, body.data)), true;
+        }
+        if (method === "POST" && path === "/api/agentium/invoices") {
+          const body = parse(agentiumRowSchema, await readJson(req));
+          return send(res, 200, await ag.add(body.company, body)), true;
+        }
+        const fileOf = /^\/api\/agentium\/invoices\/(\d+)\/file$/u.exec(path);
+        if (fileOf && method === "GET") {
+          const f = await ag.file(Number(fileOf[1]));
+          // View opens PDFs and CSVs in the browser; everything else (and ?download=1) downloads. The sandbox CSP
+          // keeps an uploaded file from running anything on this site.
+          const inline = url.searchParams.get("download") !== "1" && /^(application\/pdf|text\/csv)$/u.test(f.mime);
+          const ascii = f.fileName.replace(/[^A-Za-z0-9._ -]/gu, "_");
+          res.writeHead(200, {
+            "content-type": inline && f.mime === "text/csv" ? "text/plain; charset=utf-8" : f.mime,
+            "content-length": String(f.data.length), "cache-control": "private, no-store",
+            "content-disposition": `${inline ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(f.fileName)}`,
+            "x-content-type-options": "nosniff",
+            // Chrome won't show a PDF in a sandboxed page; its viewer keeps PDF content away from this site anyway.
+            ...(f.mime === "application/pdf" ? {} : { "content-security-policy": "sandbox" }),
+          });
+          return res.end(f.data), true;
+        }
+        const one = /^\/api\/agentium\/invoices\/(\d+)$/u.exec(path);
+        if (one && method === "POST") return send(res, 200, await ag.update(Number(one[1]), parse(agentiumRowSchema, await readJson(req)))), true;
+        if (one && method === "DELETE") return await ag.remove(Number(one[1])), send(res, 200, { ok: true }), true;
+        const csv = /^\/api\/agentium\/([a-z]+)\.csv$/u.exec(path);
+        if (csv && method === "GET") {
+          const file = await ag.csv(csv[1]);
+          return sendFile(res, file.fileName, "text/csv; charset=utf-8", file.data), true;
+        }
+      } catch (err) {
+        if (err instanceof AgentiumError) throw new UserError(err.message);
         throw err;
       }
     }

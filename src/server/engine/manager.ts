@@ -15,6 +15,7 @@ import { AlertMonitor } from "../alerts";
 import { TelegramNotifier, alertMessage, botStoppedMessage } from "../telegram";
 import { InvoiceService } from "../invoices/service";
 import { BillingService } from "../billing/service";
+import { AgentiumService } from "../agentium/service";
 
 export class UserError extends Error {}
 
@@ -49,10 +50,12 @@ export class BotManager {
   readonly invoices: InvoiceService;
   /** BILLING page (printed bills on an uploaded layout). */
   readonly billing: BillingService;
+  readonly agentium: AgentiumService;
 
   constructor(private readonly store: Store, private readonly opts: ManagerOptions = {}) {
     this.invoices = new InvoiceService(store);
     this.billing = new BillingService(store);
+    this.agentium = new AgentiumService(store);
     this.alerts = new AlertMonitor(store);
     this.telegram = new TelegramNotifier(store);
     this.alerts.onTrigger = async (a, side, price) => {

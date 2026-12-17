@@ -640,3 +640,45 @@ tr.has-lines > td { border-bottom: none; }
 .billing-opt-val { min-width: 46px; font-variant-numeric: tabular-nums; color: var(--text); }
 .billing-size { gap: 8px; margin-bottom: 10px; }
 .billing-size input[type="range"] { width: 160px; }
+
+/* AGENTIUM */
+.agentium-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 16px; }
+.agentium-card { display: flex; flex-direction: column; gap: 4px; padding: 18px 18px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); cursor: pointer; text-align: left; transition: border-color .15s, box-shadow .15s; }
+.agentium-card:hover { border-color: var(--line-2); }
+.agentium-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.agentium-card.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.agentium-card-name { font-size: 13px; font-weight: 700; letter-spacing: .06em; color: var(--muted); }
+.agentium-card-total { margin-top: 6px; font-size: 28px; font-weight: 750; letter-spacing: -.02em; font-family: var(--mono); font-variant-numeric: tabular-nums; word-break: break-all; }
+.agentium-card-label { font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
+.agentium-card-range { margin-top: 8px; font-size: 13px; color: var(--text); }
+.agentium-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 22px; font-size: 12px; color: var(--muted); }
+.agentium-upload { align-self: flex-start; margin-top: 10px; }
+.agentium-hint { margin: 10px 2px 16px; }
+.chip.ok { color: var(--buy); border-color: rgba(38, 194, 129, .45); }
+.agentium-report { margin-bottom: 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.agentium-report-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 13px; }
+.agentium-report ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.agentium-report li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12px; }
+.agentium-report-file { font-weight: 600; word-break: break-all; }
+.agentium-report-msg { color: var(--muted); }
+.agentium-report-warn { flex-basis: 100%; padding-left: 4px; }
+.agentium-table-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.agentium-table-tools { display: inline-flex; gap: 8px; }
+.agentium-table { overflow-x: auto; }
+.agentium-table table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.agentium-table th { text-align: left; font-weight: 500; color: var(--faint); padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.agentium-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
+.agentium-table .num { text-align: right; }
+.agentium-table tfoot td { font-weight: 700; border-bottom: 0; }
+.agentium-table tr.agentium-missing td { background: rgba(245, 184, 74, .07); }
+.agentium-table tr.agentium-edit td { background: var(--panel-2); }
+.agentium-table tr.agentium-edit input { width: 100%; min-width: 110px; height: 30px; padding: 0 8px; }
+.agentium-file { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.agentium-actions { display: flex; gap: 6px; }
+.agentium-empty { color: var(--faint); text-align: center; padding: 28px 10px !important; white-space: normal !important; }
+.agentium-file-links { display: inline-flex; align-items: baseline; gap: 10px; max-width: 100%; }
+.agentium-file-links > :first-child { overflow: hidden; text-overflow: ellipsis; }
+.agentium-file-links a { color: var(--accent); text-decoration: none; }
+.agentium-file-links a:hover { text-decoration: underline; }
+.agentium-dl { flex: none; font-size: 12px; }
+.agentium-file { max-width: 340px; }

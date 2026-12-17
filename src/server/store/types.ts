@@ -1,4 +1,5 @@
 import type { RecoveryLot } from "../../shared/types";
+import type { AgentiumInvoice } from "../../shared/agentium";
 import type {
   DocLayout, InvoiceDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceWallet, WalletDescription, WalletLink,
 } from "../../shared/invoices";
@@ -223,12 +224,26 @@ export interface Store {
   /** Creates or replaces the link of (kind, wallet). */
   saveWalletLink(link: WalletLink): Promise<void>;
 
+  // Agentium: invoices issued to the three client companies.
+  listAgentiumInvoices(): Promise<AgentiumInvoice[]>;
+  addAgentiumInvoice(r: AgentiumInvoiceInput): Promise<AgentiumInvoice>;
+  /** Changes date / amount / tokens of one invoice; null when there is no such invoice. */
+  updateAgentiumInvoice(id: number, patch: Pick<AgentiumInvoice, "date" | "amount" | "tokens">): Promise<AgentiumInvoice | null>;
+  deleteAgentiumInvoice(id: number): Promise<boolean>;
+  /** Original uploaded invoice files, one per SHA-256 (rows of the same file share it). */
+  getAgentiumFile(hash: string): Promise<AgentiumFile | null>;
+  saveAgentiumFile(hash: string, file: Omit<AgentiumFile, "createdAt">): Promise<void>;
+  deleteAgentiumFile(hash: string): Promise<void>;
+
   // Billing: uploaded files by name ("layout" image, "items" list as JSON). null removes one.
   getBillingFile(name: string): Promise<BillingFile | null>;
   saveBillingFile(name: string, file: Omit<BillingFile, "updatedAt"> | null): Promise<void>;
   /** Deletes the links of the given kinds that point at these profiles (by id, or by name). Returns how many. */
   deleteWalletLinks(kinds: WalletLink["kind"][], partyIds: number[], partyNames: string[]): Promise<number>;
 }
+
+export interface AgentiumFile { fileName: string; mime: string; data: Buffer; createdAt: number }
+export type AgentiumInvoiceInput = Omit<AgentiumInvoice, "id" | "createdAt" | "updatedAt">;
 
 export interface BillingFile { fileName: string; mime: string; data: Buffer; updatedAt: number }
 

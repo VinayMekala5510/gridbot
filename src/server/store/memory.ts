@@ -4,9 +4,10 @@ import type {
   DocLayout, InvoiceDescription, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, InvoiceWallet, WalletDescription, WalletLink,
 } from "../../shared/invoices";
 import type {
-  AccountRecord, AlertRecord, BasketPatch, BillingFile, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
+  AccountRecord, AgentiumFile, AgentiumInvoiceInput, AlertRecord, BasketPatch, BillingFile, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
   OrderPatch, OrderRecord, RoundtripRecord, Store,
 } from "./types";
+import type { AgentiumInvoice } from "../../shared/agentium";
 
 /** In-process store for tests and local development without MySQL. */
 export class MemoryStore implements Store {
@@ -214,6 +215,32 @@ export class MemoryStore implements Store {
   }
   async insertEvent(e: EventRecord) { this.events.push({ ...e }); }
   alerts: (AlertRecord & { deleted?: boolean })[] = [];
+  agentium: AgentiumInvoice[] = [];
+  private agentiumId = 0;
+  async listAgentiumInvoices() { return this.agentium.map(r => ({ ...r })); }
+  async addAgentiumInvoice(r: AgentiumInvoiceInput) {
+    const now = Date.now();
+    const row: AgentiumInvoice = { ...r, id: ++this.agentiumId, createdAt: now, updatedAt: now };
+    this.agentium.push(row);
+    return { ...row };
+  }
+  async updateAgentiumInvoice(id: number, patch: Pick<AgentiumInvoice, "date" | "amount" | "tokens">) {
+    const row = this.agentium.find(r => r.id === id);
+    if (!row) return null;
+    Object.assign(row, patch, { updatedAt: Date.now() });
+    return { ...row };
+  }
+  async deleteAgentiumInvoice(id: number) {
+    const n = this.agentium.length;
+    this.agentium = this.agentium.filter(r => r.id !== id);
+    return this.agentium.length < n;
+  }
+  agentiumFiles = new Map<string, AgentiumFile>();
+  async getAgentiumFile(hash: string) { return this.agentiumFiles.get(hash) ?? null; }
+  async saveAgentiumFile(hash: string, file: Omit<AgentiumFile, "createdAt">) {
+    if (!this.agentiumFiles.has(hash)) this.agentiumFiles.set(hash, { ...file, createdAt: Date.now() });
+  }
+  async deleteAgentiumFile(hash: string) { this.agentiumFiles.delete(hash); }
   billingFiles = new Map<string, BillingFile>();
   async getBillingFile(name: string) { return this.billingFiles.get(name) ?? null; }
   async saveBillingFile(name: string, file: Omit<BillingFile, "updatedAt"> | null) {

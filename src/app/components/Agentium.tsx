@@ -1,0 +1,226 @@
+"use client";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { KeyboardEvent } from "react";
+import { AGENTIUM_ACCEPT, AGENTIUM_COMPANIES, AGENTIUM_MAX_FILE, companyName, showDate, showNumber } from "@/shared/agentium";
+import type { AgentiumCompany, AgentiumInvoice, AgentiumState, AgentiumUploadResult } from "@/shared/agentium";
+import { api } from "../lib/client";
+
+type Notify = (kind: "ok" | "error", text: string) => void;
+interface Draft { date: string; amount: string; tokens: string }
+const emptyDraft = (): Draft => ({ date: "", amount: "", tokens: "" });
+const draftOf = (r: AgentiumInvoice): Draft => ({ date: r.date ?? "", amount: r.amount ?? "", tokens: r.tokens ?? "" });
+
+function readFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function Agentium({ notify }: { notify: Notify }) {
+  const [state, setState] = useState<AgentiumState | null>(null);
+  const [company, setCompany] = useState<AgentiumCompany>(AGENTIUM_COMPANIES[0].id);
+  const [uploading, setUploading] = useState<{ company: AgentiumCompany; done: number; total: number } | null>(null);
+  const [report, setReport] = useState<{ company: AgentiumCompany; results: AgentiumUploadResult[] } | null>(null);
+  const [editing, setEditing] = useState<number | "new" | null>(null);
+  const [draft, setDraft] = useState<Draft>(emptyDraft);
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
+    try { setState(await api<AgentiumState>("/api/agentium")); } catch (err) { notify("error", (err as Error).message); }
+  }, [notify]);
+  useEffect(() => { void load(); }, [load]);
+
+  const rows = useMemo(() => (state?.invoices ?? []).filter(i => i.company === company), [state, company]);
+  const summary = state?.summaries.find(s => s.company === company);
+
+  async function upload(target: AgentiumCompany, files: FileList | null) {
+    const list = files ? [...files] : [];
+    if (!list.length) return;
+    setCompany(target);
+    setEditing(null);
+    setUploading({ company: target, done: 0, total: list.length });
+    const results: AgentiumUploadResult[] = [];
+    for (const file of list) {
+      if (file.size > AGENTIUM_MAX_FILE) {
+        results.push({ fileName: file.name, status: "error", added: [], message: "The file is larger than 15 MB", warnings: [] });
+      } else {
+        try {
+          results.push(await api<AgentiumUploadResult>("/api/agentium/upload", "POST", { company: target, fileName: file.name, data: await readFile(file) }));
+        } catch (err) {
+          results.push({ fileName: file.name, status: "error", added: [], message: (err as Error).message, warnings: [] });
+        }
+      }
+      setUploading({ company: target, done: results.length, total: list.length });
+    }
+    setUploading(null);
+    setReport({ company: target, results });
+    await load();
+    const added = results.reduce((n, r) => n + r.added.length, 0);
+    const skipped = results.filter(r => r.status !== "added").length;
+    notify(added ? "ok" : "error", `${companyName(target)}: ${added} invoice${added === 1 ? "" : "s"} added${skipped ? `, ${skipped} file${skipped === 1 ? "" : "s"} skipped` : ""}`);
+  }
+
+  function startEdit(r: AgentiumInvoice | null) {
+    setEditing(r ? r.id : "new");
+    setDraft(r ? draftOf(r) : emptyDraft());
+  }
+
+  async function save() {
+    if (editing === null) return;
+    setSaving(true);
+    try {
+      if (editing === "new") await api("/api/agentium/invoices", "POST", { company, ...draft });
+      else await api(`/api/agentium/invoices/${editing}`, "POST", draft);
+      setEditing(null);
+      await load();
+      notify("ok", "Invoice saved");
+    } catch (err) { notify("error", (err as Error).message); } finally { setSaving(false); }
+  }
+
+  async function remove(r: AgentiumInvoice) {
+    const what = `${showDate(r.date)} · ${showNumber(r.amount, true)}${r.sourceFile ? ` (${r.sourceFile})` : ""}`;
+    if (!window.confirm(`Delete this ${companyName(r.company)} invoice?\n${what}${r.sourceFile ? "\n\nIts saved file is deleted with it (unless other rows came from the same file), and the file can be uploaded again." : ""}`)) return;
+    try {
+      await api(`/api/agentium/invoices/${r.id}`, "DELETE");
+      if (editing === r.id) setEditing(null);
+      await load();
+    } catch (err) { notify("error", (err as Error).message); }
+  }
+
+  const keys = (e: KeyboardEvent) => {
+    if (e.key === "Enter") { e.preventDefault(); void save(); }
+    if (e.key === "Escape") setEditing(null);
+  };
+  const editRow = (key: string | number, no: string, source: string) => (
+    <tr key={key} className="agentium-edit">
+      <td>{no}</td>
+      <td><input type="date" value={draft.date} aria-label="Date" autoFocus onChange={e => setDraft(d => ({ ...d, date: e.target.value }))} onKeyDown={keys} /></td>
+      <td><input inputMode="decimal" value={draft.amount} placeholder="0.00" aria-label="Amount" onChange={e => setDraft(d => ({ ...d, amount: e.target.value }))} onKeyDown={keys} /></td>
+      <td><input inputMode="decimal" value={draft.tokens} placeholder="optional" aria-label="Tokens" onChange={e => setDraft(d => ({ ...d, tokens: e.target.value }))} onKeyDown={keys} /></td>
+      <td className="agentium-file">{source}</td>
+      <td className="agentium-actions">
+        <button type="button" className="btn small primary" disabled={saving} onClick={() => void save()}>{saving ? "Saving…" : "Save"}</button>
+        <button type="button" className="btn small ghost" disabled={saving} onClick={() => setEditing(null)}>Cancel</button>
+      </td>
+    </tr>
+  );
+
+  return (
+    <div className="page agentium-page">
+      <h1 className="page-title">AGENTIUM</h1>
+
+      <div className="agentium-cards">
+        {AGENTIUM_COMPANIES.map(c => {
+          const s = state?.summaries.find(x => x.company === c.id);
+          const busy = uploading?.company === c.id;
+          return (
+            <div key={c.id} role="button" tabIndex={0} aria-pressed={company === c.id}
+              className={`agentium-card${company === c.id ? " on" : ""}`}
+              onClick={() => { setCompany(c.id); setEditing(null); }}
+              onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setCompany(c.id); setEditing(null); } }}>
+              <div className="agentium-card-name">{c.name}</div>
+              <div className="agentium-card-total">{s ? showNumber(s.total, true) : "…"}</div>
+              <div className="agentium-card-label">Total amount</div>
+              <div className="agentium-card-range">
+                {!s ? "…" : s.from ? `${showDate(s.from)} – ${showDate(s.to)}` : "No invoices yet"}
+              </div>
+              <div className="agentium-card-meta">
+                {s && s.count > 0 && <span>{s.count} invoice{s.count === 1 ? "" : "s"} · {showNumber(s.tokens)} tokens</span>}
+                {s && s.needsReview > 0 && <span className="chip warn">{s.needsReview} to check</span>}
+              </div>
+              <label className={`btn secondary small file-btn agentium-upload${uploading ? " disabled" : ""}`} onClick={e => e.stopPropagation()}>
+                {busy ? `Reading ${uploading.done + 1 > uploading.total ? uploading.total : uploading.done + 1} of ${uploading.total}…` : "Upload invoice"}
+                <input type="file" multiple accept={AGENTIUM_ACCEPT} hidden disabled={!!uploading}
+                  onChange={e => { void upload(c.id, e.target.files); e.target.value = ""; }} />
+              </label>
+            </div>
+          );
+        })}
+      </div>
+      <p className="hint agentium-hint">Upload one or more <b>PDF, DOCX, XLSX or CSV</b> invoices into a company: the date, amount and tokens are read from each file. A spreadsheet with Date / Amount / Tokens columns adds one invoice per row. The same file can't be added twice.</p>
+
+      {report && (
+        <div className="agentium-report">
+          <div className="agentium-report-head">
+            <b>Last upload · {companyName(report.company)}</b>
+            <button type="button" className="icon-btn" aria-label="Close upload report" onClick={() => setReport(null)}>×</button>
+          </div>
+          <ul>
+            {report.results.map((r, i) => (
+              <li key={i}>
+                <span className={`chip ${r.status === "added" ? "ok" : "warn"}`}>{r.status === "added" ? "Added" : r.status === "duplicate" ? "Duplicate" : "Not read"}</span>
+                <span className="agentium-report-file">{r.fileName}</span>
+                <span className="agentium-report-msg">{r.message}
+                  {r.added.length === 1 && ` · ${showDate(r.added[0].date)} · ${showNumber(r.added[0].amount, true)}${r.added[0].tokens ? ` · ${showNumber(r.added[0].tokens)} tokens` : ""}`}
+                </span>
+                {r.warnings.map((w, j) => <span key={j} className="hint warn agentium-report-warn">{w}</span>)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <section className="form-card agentium-table-card">
+        <div className="agentium-table-head">
+          <span className="seg" role="tablist" aria-label="Company">
+            {AGENTIUM_COMPANIES.map(c => (
+              <button type="button" role="tab" aria-selected={company === c.id} key={c.id} className={company === c.id ? "on" : ""}
+                onClick={() => { setCompany(c.id); setEditing(null); }}>{c.name}</button>
+            ))}
+          </span>
+          <span className="agentium-table-tools">
+            <button type="button" className="btn small secondary" disabled={editing !== null} onClick={() => startEdit(null)}>+ Add invoice</button>
+            {rows.length > 0
+              ? <a className="btn small ghost" href={`/api/agentium/${company}.csv`} download>Download CSV</a>
+              : <button type="button" className="btn small ghost" disabled>Download CSV</button>}
+          </span>
+        </div>
+
+        <div className="agentium-table">
+          <table>
+            <thead><tr><th>#</th><th>Date</th><th className="num">Amount</th><th className="num">Tokens</th><th>Source File</th><th>Actions</th></tr></thead>
+            <tbody>
+              {editing === "new" && editRow("new", "New", "Manual entry")}
+              {rows.map((r, i) => editing === r.id ? editRow(r.id, String(i + 1), r.sourceFile ?? "Manual entry") : (
+                <tr key={r.id} className={!r.date || !r.amount ? "agentium-missing" : ""}>
+                  <td>{i + 1}</td>
+                  <td>{r.date ? showDate(r.date) : <span className="chip warn">Missing</span>}</td>
+                  <td className="num mono">{r.amount ? showNumber(r.amount, true) : <span className="chip warn">Missing</span>}</td>
+                  <td className="num mono">{r.tokens ? showNumber(r.tokens) : "—"}</td>
+                  <td className="agentium-file">
+                    {r.sourceFile && r.fileHash ? (
+                      <span className="agentium-file-links">
+                        {/\.(pdf|csv)$/iu.test(r.sourceFile)
+                          ? <a href={`/api/agentium/invoices/${r.id}/file`} target="_blank" rel="noopener" title={`View ${r.sourceFile}`}>{r.sourceFile}</a>
+                          : <span title={r.sourceFile}>{r.sourceFile}</span>}
+                        <a className="agentium-dl" href={`/api/agentium/invoices/${r.id}/file?download=1`} download title={`Download ${r.sourceFile}`} aria-label={`Download ${r.sourceFile}`}>↓ Download</a>
+                      </span>
+                    ) : r.sourceFile ?? <span className="muted">Manual entry</span>}
+                  </td>
+                  <td className="agentium-actions">
+                    <button type="button" className="btn small ghost" disabled={editing !== null} onClick={() => startEdit(r)}>Edit</button>
+                    <button type="button" className="btn small ghost danger-text" disabled={editing !== null} onClick={() => void remove(r)}>Delete</button>
+                  </td>
+                </tr>
+              ))}
+              {!rows.length && editing !== "new" && (
+                <tr><td colSpan={6} className="agentium-empty">{state ? `No invoices for ${companyName(company)} yet — upload one in its box above, or add one by hand.` : "Loading…"}</td></tr>
+              )}
+            </tbody>
+            {rows.length > 0 && summary && (
+              <tfoot><tr>
+                <td></td><td>Total</td>
+                <td className="num mono">{showNumber(summary.total, true)}</td>
+                <td className="num mono">{showNumber(summary.tokens)}</td>
+                <td colSpan={2}></td>
+              </tr></tfoot>
+            )}
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -4,9 +4,10 @@ import type { BotConfig, BotStatus, OrderStatus, RecoveryLot } from "../../share
 import { isDocLayout } from "../../shared/invoices";
 import type { DocLayout, InvoiceHistoryRow, InvoiceMode, InvoiceParty, InvoicePartyKind, WalletDescription, WalletLink } from "../../shared/invoices";
 import type {
-  AccountRecord, AlertRecord, BasketPatch, BillingFile, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
+  AccountRecord, AgentiumFile, AgentiumInvoiceInput, AlertRecord, BasketPatch, BillingFile, BasketRecord, BotPatch, BotRecord, EventRecord, FillAggregate, FillRecord,
   OrderPatch, OrderRecord, RoundtripRecord, Store,
 } from "./types";
+import type { AgentiumInvoice } from "../../shared/agentium";
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS accounts (
@@ -195,6 +196,26 @@ const SCHEMA = [
     file_name VARCHAR(200) NOT NULL,
     docx LONGBLOB NOT NULL,
     updated_at DATETIME(3) NOT NULL
+  ) ENGINE=InnoDB`,
+  `CREATE TABLE IF NOT EXISTS agentium_invoices (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    company VARCHAR(20) NOT NULL,
+    invoice_date DATE NULL,
+    amount DECIMAL(24,6) NULL,
+    tokens DECIMAL(30,6) NULL,
+    source_file VARCHAR(200) NULL,
+    file_hash CHAR(64) NULL,
+    created_at DATETIME(3) NOT NULL,
+    updated_at DATETIME(3) NOT NULL,
+    KEY idx_agentium_company_date (company, invoice_date),
+    KEY idx_agentium_hash (file_hash)
+  ) ENGINE=InnoDB`,
+  `CREATE TABLE IF NOT EXISTS agentium_files (
+    hash CHAR(64) PRIMARY KEY,
+    file_name VARCHAR(200) NOT NULL,
+    mime VARCHAR(100) NOT NULL,
+    data LONGBLOB NOT NULL,
+    created_at DATETIME(3) NOT NULL
   ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS billing_files (
     name VARCHAR(40) PRIMARY KEY,
@@ -717,6 +738,55 @@ export class MysqlStore implements Store {
   async listInvoiceFiles(batchId: string) {
     const [rows] = await this.pool.execute<Row[]>("SELECT file_name, docx FROM invoices WHERE batch_id = ? ORDER BY id", [batchId]);
     return rows.map(r => ({ fileName: String(r.file_name), docx: r.docx as Buffer }));
+  }
+
+  private agentiumRow(r: Row): AgentiumInvoice {
+    const num = (v: unknown) => (v === null || v === undefined ? null : new Decimal(String(v)).toFixed());
+    return {
+      id: Number(r.id), company: r.company as AgentiumInvoice["company"], date: r.d ? String(r.d) : null,
+      amount: num(r.amount), tokens: num(r.tokens), sourceFile: r.source_file === null ? null : String(r.source_file),
+      fileHash: r.file_hash === null ? null : String(r.file_hash), createdAt: ms(r.created_at), updatedAt: ms(r.updated_at),
+    };
+  }
+  private static readonly AGENTIUM_COLS = "id, company, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS d, amount, tokens, source_file, file_hash, created_at, updated_at";
+  async listAgentiumInvoices() {
+    const [rows] = await this.pool.query<Row[]>(`SELECT ${MysqlStore.AGENTIUM_COLS} FROM agentium_invoices ORDER BY company, invoice_date IS NULL, invoice_date, id`);
+    return rows.map(r => this.agentiumRow(r));
+  }
+  private async agentiumById(id: number) {
+    const [rows] = await this.pool.execute<Row[]>(`SELECT ${MysqlStore.AGENTIUM_COLS} FROM agentium_invoices WHERE id = ?`, [id]);
+    return rows[0] ? this.agentiumRow(rows[0]) : null;
+  }
+  async addAgentiumInvoice(r: AgentiumInvoiceInput) {
+    const now = new Date();
+    const [res] = await this.pool.execute<ResultSetHeader>(
+      "INSERT INTO agentium_invoices (company, invoice_date, amount, tokens, source_file, file_hash, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+      [r.company, r.date, r.amount, r.tokens, r.sourceFile, r.fileHash, now, now]);
+    const row = await this.agentiumById(res.insertId);
+    if (!row) throw new Error("Saved invoice not found");
+    return row;
+  }
+  async updateAgentiumInvoice(id: number, patch: Pick<AgentiumInvoice, "date" | "amount" | "tokens">) {
+    await this.pool.execute("UPDATE agentium_invoices SET invoice_date = ?, amount = ?, tokens = ?, updated_at = ? WHERE id = ?",
+      [patch.date, patch.amount, patch.tokens, new Date(), id]);
+    return this.agentiumById(id);
+  }
+  async deleteAgentiumInvoice(id: number) {
+    const [res] = await this.pool.execute<ResultSetHeader>("DELETE FROM agentium_invoices WHERE id = ?", [id]);
+    return res.affectedRows > 0;
+  }
+
+  async getAgentiumFile(hash: string) {
+    const [rows] = await this.pool.execute<Row[]>("SELECT file_name, mime, data, created_at FROM agentium_files WHERE hash = ?", [hash]);
+    const r = rows[0];
+    return r ? { fileName: String(r.file_name), mime: String(r.mime), data: r.data as Buffer, createdAt: ms(r.created_at) } : null;
+  }
+  async saveAgentiumFile(hash: string, file: Omit<AgentiumFile, "createdAt">) {
+    await this.pool.execute("INSERT IGNORE INTO agentium_files (hash, file_name, mime, data, created_at) VALUES (?,?,?,?,?)",
+      [hash, file.fileName, file.mime, file.data, new Date()]);
+  }
+  async deleteAgentiumFile(hash: string) {
+    await this.pool.execute("DELETE FROM agentium_files WHERE hash = ?", [hash]);
   }
 
   async getBillingFile(name: string) {
