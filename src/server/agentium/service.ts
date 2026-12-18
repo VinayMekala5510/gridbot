@@ -95,6 +95,8 @@ export class AgentiumService {
         total: sum(mine.map(i => i.amount)), tokens: sum(mine.map(i => i.tokens)),
         from: dates[0] ?? null, to: dates[dates.length - 1] ?? null,
         needsReview: mine.filter(i => !i.date || !i.amount).length,
+        paid: sum(mine.filter(i => i.paid).map(i => i.amount)), pending: sum(mine.filter(i => !i.paid).map(i => i.amount)),
+        paidCount: mine.filter(i => i.paid).length, pendingCount: mine.filter(i => !i.paid).length,
       };
     });
     return { summaries, invoices: sortInvoices(invoices) };
@@ -158,6 +160,13 @@ export class AgentiumService {
     return row;
   }
 
+  /** Marks an invoice paid or unpaid. */
+  async setPaid(id: number, paid: boolean): Promise<AgentiumInvoice> {
+    const row = await this.store.setAgentiumPaid(id, paid);
+    if (!row) throw new AgentiumError("This invoice no longer exists");
+    return row;
+  }
+
   /** Deletes an invoice row; its stored file goes too once no other row (same spreadsheet) uses it. */
   async remove(id: number): Promise<void> {
     const row = (await this.store.listAgentiumInvoices()).find(i => i.id === id);
@@ -209,7 +218,10 @@ export class AgentiumService {
     return { fileName: "AGENTIUM.zip", data, files };
   }
 
-  /** AGENTIUM.xlsx: one sheet per company with Date | Amount | Tokens | Wallet Address, oldest first, and a total row. */
+  /**
+   * AGENTIUM.xlsx: one sheet per company with Date | Amount | Tokens | Wallet Address | Status, oldest first,
+   * then Total, Paid and Pending rows (formulas, so changing a Status in Excel updates them).
+   */
   async masterXlsx(): Promise<{ fileName: string; data: Buffer }> {
     await this.fillWallets();
     const all = sortInvoices(await this.store.listAgentiumInvoices());
@@ -220,6 +232,7 @@ export class AgentiumService {
         i.amount ? { num: i.amount, fmt: "money" } : "",
         i.tokens ? { num: i.tokens, fmt: "int" } : "",
         i.wallet ?? "",
+        i.paid ? "Paid" : "Unpaid",
       ]);
       const last = body.length + 1;
       const total: BookCell[] = [
@@ -227,8 +240,17 @@ export class AgentiumService {
         { num: sum(mine.map(i => i.amount)), fmt: "money", total: true, sum: [2, last] },
         { num: sum(mine.map(i => i.tokens)), fmt: "int", total: true, sum: [2, last] },
         { text: "", total: true },
+        { text: "", total: true },
       ];
-      return { name: c.name, widths: [14, 18, 20, 50], rows: [["Date", "Amount", "Tokens", "Wallet Address"], ...body, total] };
+      const by = (label: string, paid: boolean): BookCell[] => [
+        { text: label },
+        { num: sum(mine.filter(i => i.paid === paid).map(i => i.amount)), fmt: "money", formula: last >= 2 ? `SUMIF(E2:E${last},"${paid ? "Paid" : "Unpaid"}",B2:B${last})` : undefined },
+        "", "", "",
+      ];
+      return {
+        name: c.name, widths: [14, 18, 20, 50, 10],
+        rows: [["Date", "Amount", "Tokens", "Wallet Address", "Status"], ...body, total, by("Paid", true), by("Pending", false)],
+      };
     });
     return { fileName: "AGENTIUM.xlsx", data: await writeWorkbook(sheets) };
   }

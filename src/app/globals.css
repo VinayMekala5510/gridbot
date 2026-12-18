@@ -762,8 +762,8 @@ tr.has-lines > td { border-bottom: none; }
 .agentium-combined-legend i { width: 8px; height: 8px; border-radius: 50%; background: var(--ag); }
 .agentium-combined-legend b { color: var(--ag-ink); }
 .agentium-combined-legend em { font-style: normal; }
-/* Not enough room for the names beside everything else: coloured dot + share only (the name is in the tooltip). */
-@media (max-width: 1419px) { .agentium-combined-legend em { display: none; } }
+/* Below ~1800px the Paid / Pending pills need the room: the bar stays, each part shows its company and share on hover. */
+@media (max-width: 1799px) { .agentium-combined-legend { display: none; } }
 .agentium-combined-stats { display: flex; gap: 6px; flex: none; margin-left: auto; }
 .agentium-combined-stats span { display: inline-flex; align-items: baseline; gap: 5px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); background: color-mix(in srgb, var(--panel-2) 80%, transparent);
   font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
@@ -773,5 +773,44 @@ tr.has-lines > td { border-bottom: none; }
   .agentium-combined-split { flex-wrap: wrap; flex-basis: 100%; flex-shrink: 1; }
   .agentium-combined-legend { flex-wrap: wrap; }
   .agentium-combined-bar { flex-basis: 100%; }
-  .agentium-combined-stats { margin-left: 0; flex-wrap: wrap; }
+  .agentium-combined-stats { margin-left: 0; flex: 1 1 100%; min-width: 0; flex-wrap: wrap; }
 }
+
+/* AGENTIUM payment status: paid (emerald) / unpaid (amber) */
+.agentium-status { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 86px; height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid; font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer; transition: background .15s, transform .15s, box-shadow .15s; }
+.agentium-status.paid { color: #047857; background: rgba(16, 185, 129, .14); border-color: rgba(16, 185, 129, .55); }
+.agentium-status.unpaid { color: #b45309; background: rgba(245, 158, 11, .14); border-color: rgba(245, 158, 11, .6); }
+:root:not([data-theme="light"]) .agentium-status.paid { color: #34d399; }
+:root:not([data-theme="light"]) .agentium-status.unpaid { color: #fbbf24; }
+button.agentium-status:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 4px 10px -6px currentColor; }
+button.agentium-status:disabled { opacity: .6; cursor: progress; }
+.agentium-status.static { cursor: default; opacity: .7; }
+
+.agentium-filter { display: inline-flex; gap: 4px; padding: 3px; border: 1px solid var(--line-2); border-radius: 999px; margin-right: auto; margin-left: 10px; }
+.agentium-filter button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border: 0; border-radius: 999px; background: none; font-size: 12px; font-weight: 700; color: var(--muted); cursor: pointer; }
+.agentium-filter button span { min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--panel-2); font-size: 11px; color: var(--text); }
+.agentium-filter button:hover { color: var(--text); }
+.agentium-filter button.on { color: #fff; }
+.agentium-filter button.on span { background: rgba(255, 255, 255, .25); color: #fff; }
+.agentium-filter button.all.on { background: #0ea5e9; }
+.agentium-filter button.unpaid.on { background: #d97706; }
+.agentium-filter button.paid.on { background: #059669; }
+.agentium-table tfoot tr.agentium-foot-unpaid td { color: #d97706; }
+.agentium-table tfoot tr.agentium-foot-paid td { color: #059669; }
+
+.agentium-card-pay { display: grid; gap: 5px; margin-top: 8px; }
+.agentium-card-paybar { height: 5px; border-radius: 999px; background: rgba(245, 158, 11, .28); overflow: hidden; }
+.agentium-card-paybar span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #059669, #10b981); }
+.agentium-card-payrow { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; font-size: 12px; color: var(--muted); }
+.agentium-card-payrow b { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.agentium-card-payrow .paid b { color: #059669; }
+:root:not([data-theme="light"]) .agentium-card-payrow .paid b { color: #34d399; }
+.agentium-card-payrow .pending { padding: 1px 8px; border-radius: 999px; color: #92400e; background: rgba(245, 158, 11, .2); border: 1px solid rgba(245, 158, 11, .55); font-weight: 600; }
+:root:not([data-theme="light"]) .agentium-card-payrow .pending { color: #fcd34d; }
+.agentium-card-payrow .allpaid { color: #059669; font-weight: 700; }
+
+.agentium-combined-stats .agentium-pill-paid b { color: #059669; }
+:root:not([data-theme="light"]) .agentium-combined-stats .agentium-pill-paid b { color: #34d399; }
+.agentium-combined-stats .agentium-pill-pending.due { border-color: rgba(245, 158, 11, .7); background: rgba(245, 158, 11, .16); color: #b45309; }
+.agentium-combined-stats .agentium-pill-pending.due b { color: #b45309; }
+:root:not([data-theme="light"]) .agentium-combined-stats .agentium-pill-pending.due, :root:not([data-theme="light"]) .agentium-combined-stats .agentium-pill-pending.due b { color: #fbbf24; }

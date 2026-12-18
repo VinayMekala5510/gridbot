@@ -22,6 +22,9 @@ export interface AgentiumInvoice {
   sourceFile: string | null;
   /** SHA-256 of the uploaded file (blocks uploading the same file twice). */
   fileHash: string | null;
+  /** Payment status: every invoice starts unpaid; `paidAt` is when it was marked paid. */
+  paid: boolean;
+  paidAt: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -37,6 +40,11 @@ export interface AgentiumSummary {
   to: string | null;
   /** Invoices with a missing date or amount. */
   needsReview: number;
+  /** Sum of paid invoices, and of unpaid ones (still to be paid), with their counts. */
+  paid: string;
+  pending: string;
+  paidCount: number;
+  pendingCount: number;
 }
 
 export interface AgentiumState { summaries: AgentiumSummary[]; invoices: AgentiumInvoice[] }

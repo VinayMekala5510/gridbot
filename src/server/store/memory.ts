@@ -220,7 +220,7 @@ export class MemoryStore implements Store {
   async listAgentiumInvoices() { return this.agentium.map(r => ({ ...r })); }
   async addAgentiumInvoice(r: AgentiumInvoiceInput) {
     const now = Date.now();
-    const row: AgentiumInvoice = { ...r, id: ++this.agentiumId, createdAt: now, updatedAt: now };
+    const row: AgentiumInvoice = { ...r, id: ++this.agentiumId, paid: false, paidAt: null, createdAt: now, updatedAt: now };
     this.agentium.push(row);
     return { ...row };
   }
@@ -228,6 +228,12 @@ export class MemoryStore implements Store {
     const row = this.agentium.find(r => r.id === id);
     if (!row) return null;
     Object.assign(row, patch, { updatedAt: Date.now() });
+    return { ...row };
+  }
+  async setAgentiumPaid(id: number, paid: boolean) {
+    const row = this.agentium.find(r => r.id === id);
+    if (!row) return null;
+    if (row.paid !== paid) Object.assign(row, { paid, paidAt: paid ? Date.now() : null, updatedAt: Date.now() });
     return { ...row };
   }
   async deleteAgentiumInvoice(id: number) {

@@ -230,6 +230,7 @@ export interface Store {
   /** Changes date / amount / tokens of one invoice; null when there is no such invoice. */
   updateAgentiumInvoice(id: number, patch: Pick<AgentiumInvoice, "date" | "amount" | "tokens" | "wallet">): Promise<AgentiumInvoice | null>;
   deleteAgentiumInvoice(id: number): Promise<boolean>;
+  setAgentiumPaid(id: number, paid: boolean): Promise<AgentiumInvoice | null>;
   /** Original uploaded invoice files, one per SHA-256 (rows of the same file share it). */
   getAgentiumFile(hash: string): Promise<AgentiumFile | null>;
   saveAgentiumFile(hash: string, file: Omit<AgentiumFile, "createdAt">): Promise<void>;
@@ -243,7 +244,8 @@ export interface Store {
 }
 
 export interface AgentiumFile { fileName: string; mime: string; data: Buffer; createdAt: number }
-export type AgentiumInvoiceInput = Omit<AgentiumInvoice, "id" | "createdAt" | "updatedAt">;
+/** New invoices are always saved unpaid. */
+export type AgentiumInvoiceInput = Omit<AgentiumInvoice, "id" | "createdAt" | "updatedAt" | "paid" | "paidAt">;
 
 export interface BillingFile { fileName: string; mime: string; data: Buffer; updatedAt: number }
 

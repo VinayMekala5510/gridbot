@@ -500,7 +500,7 @@ export async function writeXlsx(sheetName: string, rows: string[][], widths: num
 }
 
 /** A workbook cell: text, or a number / date with a display format; `total` makes it bold; `sum` adds a SUM formula over rows. */
-export type BookCell = string | { num: string; fmt: "money" | "int" | "date"; total?: boolean; sum?: [number, number] } | { text: string; total?: boolean };
+export type BookCell = string | { num: string; fmt: "money" | "int" | "date"; total?: boolean; sum?: [number, number]; formula?: string } | { text: string; total?: boolean };
 export interface BookSheet { name: string; rows: BookCell[][]; widths: number[] }
 
 /** Writes an .xlsx with several sheets: bold shaded header row (frozen), real dates and number formats, bold totals. */
@@ -521,7 +521,7 @@ export async function writeWorkbook(sheets: BookSheet[]): Promise<Buffer> {
       return t === "" ? `<c r="${ref}" s="${st}"/>` : `<c r="${ref}" s="${st}" t="inlineStr"><is><t xml:space="preserve">${esc(t)}</t></is></c>`;
     }
     const v = c.fmt === "date" ? serial(c.num) : c.num;
-    const f = c.sum && c.sum[1] >= c.sum[0] ? `<f>SUM(${col}${c.sum[0]}:${col}${c.sum[1]})</f>` : "";
+    const f = c.formula ? `<f>${esc(c.formula)}</f>` : c.sum && c.sum[1] >= c.sum[0] ? `<f>SUM(${col}${c.sum[0]}:${col}${c.sum[1]})</f>` : "";
     return `<c r="${ref}" s="${st}">${f}<v>${v}</v></c>`;
   };
   const sheetXml = (sh: BookSheet) => {

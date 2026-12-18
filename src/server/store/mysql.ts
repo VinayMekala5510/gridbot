@@ -234,6 +234,8 @@ const SCHEMA = [
 /** Columns added after the first release; created on start-up when missing. */
 const ADDED_COLUMNS: { table: string; column: string; ddl: string }[] = [
   { table: "agentium_invoices", column: "wallet", ddl: "VARCHAR(120) NULL" },
+  { table: "agentium_invoices", column: "paid", ddl: "TINYINT(1) NOT NULL DEFAULT 0" },
+  { table: "agentium_invoices", column: "paid_at", ddl: "DATETIME(3) NULL" },
   { table: "bots", column: "grid_model", ddl: "VARCHAR(20) NOT NULL DEFAULT 'step-grid'" },
   { table: "invoice_parties", column: "prefix", ddl: "VARCHAR(20) NOT NULL DEFAULT ''" },
   { table: "invoice_parties", column: "layout", ddl: "VARCHAR(20) NOT NULL DEFAULT 'classic'" },
@@ -746,10 +748,11 @@ export class MysqlStore implements Store {
     return {
       id: Number(r.id), company: r.company as AgentiumInvoice["company"], date: r.d ? String(r.d) : null,
       amount: num(r.amount), tokens: num(r.tokens), wallet: r.wallet ? String(r.wallet) : null, sourceFile: r.source_file === null ? null : String(r.source_file),
-      fileHash: r.file_hash === null ? null : String(r.file_hash), createdAt: ms(r.created_at), updatedAt: ms(r.updated_at),
+      fileHash: r.file_hash === null ? null : String(r.file_hash), paid: Number(r.paid) === 1, paidAt: r.paid_at ? ms(r.paid_at) : null,
+      createdAt: ms(r.created_at), updatedAt: ms(r.updated_at),
     };
   }
-  private static readonly AGENTIUM_COLS = "id, company, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS d, amount, tokens, wallet, source_file, file_hash, created_at, updated_at";
+  private static readonly AGENTIUM_COLS = "id, company, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS d, amount, tokens, wallet, source_file, file_hash, paid, paid_at, created_at, updated_at";
   async listAgentiumInvoices() {
     const [rows] = await this.pool.query<Row[]>(`SELECT ${MysqlStore.AGENTIUM_COLS} FROM agentium_invoices ORDER BY company, invoice_date IS NULL, invoice_date, id`);
     return rows.map(r => this.agentiumRow(r));
@@ -770,6 +773,15 @@ export class MysqlStore implements Store {
   async updateAgentiumInvoice(id: number, patch: Pick<AgentiumInvoice, "date" | "amount" | "tokens" | "wallet">) {
     await this.pool.execute("UPDATE agentium_invoices SET invoice_date = ?, amount = ?, tokens = ?, wallet = ?, updated_at = ? WHERE id = ?",
       [patch.date, patch.amount, patch.tokens, patch.wallet, new Date(), id]);
+    return this.agentiumById(id);
+  }
+  async setAgentiumPaid(id: number, paid: boolean) {
+    const now = new Date();
+    // paid_at / updated_at only change when the status really changes. MySQL applies SET left to right,
+    // so both are compared with the old `paid` before it is overwritten last.
+    const flag = paid ? 1 : 0;
+    await this.pool.execute("UPDATE agentium_invoices SET paid_at = IF(paid = ?, paid_at, ?), updated_at = IF(paid = ?, updated_at, ?), paid = ? WHERE id = ?",
+      [flag, paid ? now : null, flag, now, flag, id]);
     return this.agentiumById(id);
   }
   async deleteAgentiumInvoice(id: number) {

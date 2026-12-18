@@ -30,14 +30,22 @@ export function Agentium({ notify }: { notify: Notify }) {
   const [editing, setEditing] = useState<number | "new" | null>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [saving, setSaving] = useState(false);
+  const [filter, setFilter] = useState<"all" | "unpaid" | "paid">("all");
+  const [toggling, setToggling] = useState<Set<number>>(() => new Set());
 
   const load = useCallback(async () => {
     try { setState(await api<AgentiumState>("/api/agentium")); } catch (err) { notify("error", (err as Error).message); }
   }, [notify]);
   useEffect(() => { void load(); }, [load]);
 
-  const rows = useMemo(() => (state?.invoices ?? []).filter(i => i.company === company), [state, company]);
-  const summary = state?.summaries.find(s => s.company === company);
+  const companyRows = useMemo(() => (state?.invoices ?? []).filter(i => i.company === company), [state, company]);
+  const rows = useMemo(() => companyRows.filter(i => filter === "all" || i.paid === (filter === "paid")), [companyRows, filter]);
+  // Totals of the rows shown (all, only unpaid or only paid).
+  const shownTotal = useMemo(() => ({
+    amount: rows.reduce((t, r) => (r.amount ? t.plus(r.amount) : t), new Decimal(0)).toFixed(),
+    tokens: rows.reduce((t, r) => (r.tokens ? t.plus(r.tokens) : t), new Decimal(0)).toFixed(),
+  }), [rows]);
+  const paidCount = companyRows.filter(r => r.paid).length;
   // All three companies together: grand total, invoices, tokens, date range and each company's share of the total.
   const combined = useMemo(() => {
     if (!state) return null;
@@ -46,6 +54,8 @@ export function Agentium({ notify }: { notify: Notify }) {
     const tos = state.summaries.map(x => x.to).filter((d): d is string => !!d).sort();
     return {
       total: total.toFixed(), count: state.summaries.reduce((n, x) => n + x.count, 0),
+      paid: state.summaries.reduce((t, x) => t.plus(x.paid), new Decimal(0)).toFixed(),
+      pending: state.summaries.reduce((t, x) => t.plus(x.pending), new Decimal(0)).toFixed(),
       tokens: state.summaries.reduce((t, x) => t.plus(x.tokens), new Decimal(0)).toFixed(),
       from: froms[0] ?? null, to: tos[tos.length - 1] ?? null,
       shares: state.summaries.map(x => ({ id: x.company, name: x.name, pct: total.gt(0) ? new Decimal(x.total).div(total).times(100).toNumber() : 0 })),
@@ -96,6 +106,24 @@ export function Agentium({ notify }: { notify: Notify }) {
     } catch (err) { notify("error", (err as Error).message); } finally { setSaving(false); }
   }
 
+  /** One click: paid ⇄ unpaid. Shown at once, saved in the background, put back if saving fails. */
+  async function togglePaid(r: AgentiumInvoice) {
+    if (toggling.has(r.id)) return;
+    const paid = !r.paid;
+    const flip = (want: boolean) => setState(st => st && { ...st, invoices: st.invoices.map(i => (i.id === r.id ? { ...i, paid: want } : i)) });
+    flip(paid);
+    setToggling(t => new Set(t).add(r.id));
+    try {
+      await api(`/api/agentium/invoices/${r.id}/paid`, "POST", { paid });
+      await load();
+    } catch (err) {
+      flip(!paid);
+      notify("error", (err as Error).message);
+    } finally {
+      setToggling(t => { const n = new Set(t); n.delete(r.id); return n; });
+    }
+  }
+
   async function remove(r: AgentiumInvoice) {
     const what = `${showDate(r.date)} · ${showNumber(r.amount, true)}${r.sourceFile ? ` (${r.sourceFile})` : ""}`;
     if (!window.confirm(`Delete this ${companyName(r.company)} invoice?\n${what}${r.sourceFile ? "\n\nIts saved file is deleted with it (unless other rows came from the same file), and the file can be uploaded again." : ""}`)) return;
@@ -110,7 +138,7 @@ export function Agentium({ notify }: { notify: Notify }) {
     if (e.key === "Enter") { e.preventDefault(); void save(); }
     if (e.key === "Escape") setEditing(null);
   };
-  const editRow = (key: string | number, no: string, source: string) => (
+  const editRow = (key: string | number, no: string, source: string, statusPaid = false) => (
     <tr key={key} className="agentium-edit">
       <td>{no}</td>
       <td><input type="date" value={draft.date} aria-label="Date" autoFocus onChange={e => setDraft(d => ({ ...d, date: e.target.value }))} onKeyDown={keys} /></td>
@@ -118,6 +146,7 @@ export function Agentium({ notify }: { notify: Notify }) {
       <td><input inputMode="decimal" value={draft.tokens} placeholder="optional" aria-label="Tokens" onChange={e => setDraft(d => ({ ...d, tokens: e.target.value }))} onKeyDown={keys} /></td>
       <td><input className="agentium-wallet-input" value={draft.wallet} placeholder="optional" aria-label="Wallet Address" spellCheck={false} autoComplete="off" onChange={e => setDraft(d => ({ ...d, wallet: e.target.value }))} onKeyDown={keys} /></td>
       <td className="agentium-file">{source}</td>
+      <td><span className={`agentium-status static ${statusPaid ? "paid" : "unpaid"}`}>{statusPaid ? "✓ Paid" : "⏳ Unpaid"}</span></td>
       <td className="agentium-actions">
         <button type="button" className="btn small primary" disabled={saving} onClick={() => void save()}>{saving ? "Saving…" : "Save"}</button>
         <button type="button" className="btn small ghost" disabled={saving} onClick={() => setEditing(null)}>Cancel</button>
@@ -150,8 +179,8 @@ export function Agentium({ notify }: { notify: Notify }) {
         </div>
         {combined && combined.count > 0 && (
           <div className="agentium-combined-split">
-            <div className="agentium-combined-bar" aria-hidden="true">
-              {combined.shares.filter(x => x.pct > 0).map(x => <span key={x.id} className={`ag-${x.id}`} style={{ width: `${x.pct}%` }} />)}
+            <div className="agentium-combined-bar" role="img" aria-label={combined.shares.map(x => `${x.name} ${x.pct.toFixed(1)}%`).join(", ")}>
+              {combined.shares.filter(x => x.pct > 0).map(x => <span key={x.id} className={`ag-${x.id}`} style={{ width: `${x.pct}%` }} title={`${x.name} ${x.pct.toFixed(1)}%`} />)}
             </div>
             <div className="agentium-combined-legend">
               {combined.shares.map(x => <span key={x.id} className={`ag-${x.id}`} title={`${x.name} ${x.pct.toFixed(1)}%`}><i /><em>{x.name}</em><b>{x.pct.toFixed(1)}%</b></span>)}
@@ -159,6 +188,8 @@ export function Agentium({ notify }: { notify: Notify }) {
           </div>
         )}
         <div className="agentium-combined-stats">
+          <span className="agentium-pill-paid" title="Sum of invoices marked paid"><b>{combined ? showNumber(combined.paid, true) : "…"}</b> Paid</span>
+          <span className={`agentium-pill-pending${combined && new Decimal(combined.pending).gt(0) ? " due" : ""}`} title="Sum of unpaid invoices — still to be paid"><b>{combined ? showNumber(combined.pending, true) : "…"}</b> Pending</span>
           <span><b>{combined ? combined.count.toLocaleString("en-US") : "…"}</b> Invoices</span>
           <span><b>{combined ? showNumber(combined.tokens) : "…"}</b> Tokens</span>
         </div>
@@ -179,6 +210,17 @@ export function Agentium({ notify }: { notify: Notify }) {
               <div className="agentium-card-range">
                 {!s ? "…" : s.from ? `${showDate(s.from)} – ${showDate(s.to)}` : "No invoices yet"}
               </div>
+              {s && s.count > 0 && (
+                <div className="agentium-card-pay">
+                  <div className="agentium-card-paybar" aria-hidden="true"><span style={{ width: `${new Decimal(s.total).gt(0) ? new Decimal(s.paid).div(s.total).times(100).toNumber() : 0}%` }} /></div>
+                  <div className="agentium-card-payrow">
+                    <span className="paid">Paid <b>{showNumber(s.paid, true)}</b></span>
+                    {s.pendingCount > 0
+                      ? <span className="pending">Pending <b>{showNumber(s.pending, true)}</b></span>
+                      : <span className="allpaid">✓ All paid</span>}
+                  </div>
+                </div>
+              )}
               <div className="agentium-card-meta">
                 {s && s.count > 0 && <><span className="agentium-badge">{s.count} invoice{s.count === 1 ? "" : "s"}</span><span>{showNumber(s.tokens)} tokens</span></>}
                 {s && s.needsReview > 0 && <span className="chip warn agentium-badge-warn">{s.needsReview} to check</span>}
@@ -222,6 +264,13 @@ export function Agentium({ notify }: { notify: Notify }) {
                 onClick={() => { setCompany(c.id); setEditing(null); }}>{c.name}</button>
             ))}
           </span>
+          <span className="agentium-filter" role="group" aria-label="Show invoices">
+            {([["all", "All", companyRows.length], ["unpaid", "Unpaid", companyRows.length - paidCount], ["paid", "Paid", paidCount]] as const).map(([id, label, n]) => (
+              <button type="button" key={id} className={`${id}${filter === id ? " on" : ""}`} aria-pressed={filter === id} onClick={() => setFilter(id)}>
+                {label} <span>{n}</span>
+              </button>
+            ))}
+          </span>
           <span className="agentium-table-tools">
             <button type="button" className="btn small agentium-add" disabled={editing !== null} onClick={() => startEdit(null)}>+ Add invoice</button>
             {rows.length > 0
@@ -232,10 +281,10 @@ export function Agentium({ notify }: { notify: Notify }) {
 
         <div className="agentium-table">
           <table>
-            <thead><tr><th>#</th><th>Date</th><th className="num">Amount</th><th className="num">Tokens</th><th>Wallet Address</th><th>Source File</th><th>Actions</th></tr></thead>
+            <thead><tr><th>#</th><th>Date</th><th className="num">Amount</th><th className="num">Tokens</th><th>Wallet Address</th><th>Source File</th><th>Status</th><th>Actions</th></tr></thead>
             <tbody>
               {editing === "new" && editRow("new", "New", "Manual entry")}
-              {rows.map((r, i) => editing === r.id ? editRow(r.id, String(i + 1), r.sourceFile ?? "Manual entry") : (
+              {rows.map((r, i) => editing === r.id ? editRow(r.id, String(i + 1), r.sourceFile ?? "Manual entry", r.paid) : (
                 <tr key={r.id} className={!r.date || !r.amount ? "agentium-missing" : ""}>
                   <td>{i + 1}</td>
                   <td>{r.date ? showDate(r.date) : <span className="chip warn">Missing</span>}</td>
@@ -252,6 +301,12 @@ export function Agentium({ notify }: { notify: Notify }) {
                       </span>
                     ) : r.sourceFile ?? <span className="muted">Manual entry</span>}
                   </td>
+                  <td>
+                    <button type="button" className={`agentium-status ${r.paid ? "paid" : "unpaid"}`} disabled={toggling.has(r.id)}
+                      aria-pressed={r.paid} title={r.paid ? "Paid — click to mark unpaid" : "Unpaid — click to mark paid"} onClick={() => void togglePaid(r)}>
+                      {r.paid ? "✓ Paid" : "⏳ Unpaid"}
+                    </button>
+                  </td>
                   <td className="agentium-actions">
                     <button type="button" className="btn small ghost" disabled={editing !== null} onClick={() => startEdit(r)}>Edit</button>
                     <button type="button" className="btn small ghost danger-text" disabled={editing !== null} onClick={() => void remove(r)}>Delete</button>
@@ -259,15 +314,18 @@ export function Agentium({ notify }: { notify: Notify }) {
                 </tr>
               ))}
               {!rows.length && editing !== "new" && (
-                <tr><td colSpan={7} className="agentium-empty">{state ? `No invoices for ${companyName(company)} yet — upload one in its box above, or add one by hand.` : "Loading…"}</td></tr>
+                <tr><td colSpan={8} className="agentium-empty">{!state ? "Loading…"
+                  : !companyRows.length ? `No invoices for ${companyName(company)} yet — upload one in its box above, or add one by hand.`
+                  : filter === "unpaid" ? `Nothing to pay — every ${companyName(company)} invoice is paid.`
+                  : `No paid ${companyName(company)} invoices yet.`}</td></tr>
               )}
             </tbody>
-            {rows.length > 0 && summary && (
-              <tfoot><tr>
-                <td></td><td>Total</td>
-                <td className="num mono">{showNumber(summary.total, true)}</td>
-                <td className="num mono">{showNumber(summary.tokens)}</td>
-                <td colSpan={3}></td>
+            {rows.length > 0 && (
+              <tfoot><tr className={`agentium-foot-${filter}`}>
+                <td></td><td>{filter === "all" ? "Total" : filter === "unpaid" ? "Pending total" : "Paid total"}</td>
+                <td className="num mono">{showNumber(shownTotal.amount, true)}</td>
+                <td className="num mono">{showNumber(shownTotal.tokens)}</td>
+                <td colSpan={4}></td>
               </tr></tfoot>
             )}
           </table>

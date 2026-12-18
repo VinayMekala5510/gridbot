@@ -291,10 +291,48 @@ test("agentium: Download All Invoices (.ZIP) and Download Master Excel (.XLSX)",
   assert.match(s1, new RegExp(SOL, "u"));
   // Excel opens it: the first sheet reads back as a table (dates as serial numbers).
   const rows = await readXlsx(x.data);
-  assert.deepEqual(rows[0], ["Date", "Amount", "Tokens", "Wallet Address"]);
-  assert.deepEqual(rows.slice(1).map(r => r.slice(0, 3)), [["46365", "99.5", ""], ["46366", "1000.5", "5000"], ["Total", "1100", "5000"]]);
+  assert.deepEqual(rows[0], ["Date", "Amount", "Tokens", "Wallet Address", "Status"]);
+  assert.deepEqual(rows.slice(1).map(r => [r[0], r[1], r[2], r[4] ?? ""]), [
+    ["46365", "99.5", "", "Unpaid"], ["46366", "1000.5", "5000", "Unpaid"], ["Total", "1100", "5000", ""], ["Paid", "0", "", ""], ["Pending", "1100", "", ""],
+  ]);
   const s2 = await book.file("xl/worksheets/sheet2.xml")!.async("string");
   assert.match(s2, /SUM\(B2:B4\)<\/f><v>35<\/v>/u);
   const s3 = await book.file("xl/worksheets/sheet3.xml")!.async("string");
   assert.match(s3, /Total.*<v>0<\/v>/u, "an empty company still has its header and a zero total");
+});
+
+test("agentium: paid / unpaid — new invoices start unpaid, one-click toggle, paid and pending totals, Excel status", async () => {
+  const svc = new AgentiumService(new MemoryStore());
+  const pdf = (day: number, amount: string) => textPdf([[50, 750, 11, `Invoice Date: 2026-12-${day}`], [50, 730, 11, `Total: $${amount}`]]).toString("base64");
+  const a = (await svc.upload("agntroyale", "a.pdf", pdf(10, "100.25"))).added[0];
+  const b = (await svc.upload("agntroyale", "b.pdf", pdf(11, "200"))).added[0];
+  const c = await svc.add("agntroyale", { date: "2026-12-12", amount: "50" });
+  assert.deepEqual([a.paid, b.paid, c.paid, a.paidAt], [false, false, false, null], "uploaded and typed-in invoices start unpaid");
+
+  let ag = (await svc.state()).summaries[0];
+  assert.deepEqual([ag.total, ag.paid, ag.pending, ag.paidCount, ag.pendingCount], ["350.25", "0", "350.25", 0, 3]);
+
+  const paidA = await svc.setPaid(a.id, true);
+  assert.equal(paidA.paid, true);
+  assert.ok(paidA.paidAt && paidA.paidAt > 0);
+  await svc.setPaid(c.id, true);
+  ag = (await svc.state()).summaries[0];
+  assert.deepEqual([ag.total, ag.paid, ag.pending, ag.paidCount, ag.pendingCount], ["350.25", "150.25", "200", 2, 1]);
+  assert.equal((await svc.state()).summaries[1].pending, "0", "other companies are separate");
+
+  // Marking paid again keeps the first paid time; unpaid clears it.
+  assert.equal((await svc.setPaid(a.id, true)).paidAt, paidA.paidAt);
+  assert.deepEqual([(await svc.setPaid(c.id, false)).paid, (await svc.setPaid(c.id, false)).paidAt], [false, null]);
+  // Editing the row's date / amount doesn't change its status.
+  assert.equal((await svc.update(a.id, { date: "2026-12-10", amount: "100.25", tokens: "5" })).paid, true);
+  await assert.rejects(svc.setPaid(9999, true), /no longer exists/u);
+
+  // AGENTIUM.xlsx: Status column, and Paid / Pending rows that recalculate from it.
+  const book = await JSZip.loadAsync((await svc.masterXlsx()).data);
+  const s1 = await book.file("xl/worksheets/sheet1.xml")!.async("string");
+  assert.match(s1, /Wallet Address.*Status/u);
+  assert.equal([...s1.matchAll(/>Paid<\/t>/gu)].length, 2, "row a is Paid, plus the Paid summary row");
+  assert.equal([...s1.matchAll(/>Unpaid<\/t>/gu)].length, 2);
+  assert.match(s1, /<f>SUMIF\(E2:E4,"Paid",B2:B4\)<\/f><v>100.25<\/v>/u);
+  assert.match(s1, /<f>SUMIF\(E2:E4,"Unpaid",B2:B4\)<\/f><v>250<\/v>/u);
 });

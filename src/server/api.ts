@@ -447,6 +447,11 @@ export async function handleApi(manager: BotManager, req: IncomingMessage, res: 
           });
           return res.end(f.data), true;
         }
+        const paidOf = /^\/api\/agentium\/invoices\/(\d+)\/paid$/u.exec(path);
+        if (paidOf && method === "POST") {
+          const body = parse(z.object({ paid: z.boolean() }), await readJson(req));
+          return send(res, 200, await ag.setPaid(Number(paidOf[1]), body.paid)), true;
+        }
         const one = /^\/api\/agentium\/invoices\/(\d+)$/u.exec(path);
         if (one && method === "POST") return send(res, 200, await ag.update(Number(one[1]), parse(agentiumRowSchema, await readJson(req)))), true;
         if (one && method === "DELETE") return await ag.remove(Number(one[1])), send(res, 200, { ok: true }), true;
