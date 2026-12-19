@@ -10,13 +10,7 @@ export function Brand({ className = "" }: { className?: string }) {
   );
 }
 
-/** Dashboard header lockup: the round orange V emblem with the STRING wordmark beside it. */
+/** Dashboard header: the String Metaverse logo, sized for the top bar. */
 export function HeaderBrand() {
-  return (
-    <div className="brand brand-lockup" aria-label="STRING">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img className="brand-emblem" src="/brand/v-emblem-orange.png" alt="" width={96} height={96} />
-      <span className="brand-name">STRING</span>
-    </div>
-  );
+  return <Brand className="header-brand" />;
 }
