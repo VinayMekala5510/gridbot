@@ -4,6 +4,7 @@ import { exchangeInfo } from "@/shared/exchanges";
 import { gridModelOf } from "@/shared/types";
 import type { BasketReason, BasketView, BotStatus, BotView, OrderView, RoundtripView, TradeView } from "@/shared/types";
 import { api, clock, fmt, fmtPnl, pnlClass, timeAgo } from "../lib/client";
+import { confirmAction } from "./Confirm";
 
 const STATUS_LABEL: Record<BotStatus, string> = {
   idle: "Idle",
@@ -31,7 +32,7 @@ export function BotCard({ bot, now, notify, onRemoved }: { bot: BotView; now: nu
   const pct = Math.min(100, Math.max(0, used * 100));
 
   async function stop() {
-    if (!window.confirm(`KILL SWITCH — "${c.name}"\n\nStop this bot now and cancel all of its open orders${c.mode === "live" ? " on the exchange" : ""}? Other bots keep running. Positions already filled stay open.`)) return;
+    if (!await confirmAction(`KILL SWITCH — "${c.name}"\n\nStop this bot now and cancel all of its open orders${c.mode === "live" ? " on the exchange" : ""}? Other bots keep running. Positions already filled stay open.`)) return;
     setBusy(true);
     try { await api(`/api/bots/${bot.id}/stop`, "POST"); notify("ok", `Kill switch: "${c.name}" stopped and its orders canceled.`); }
     catch (err) { notify("error", (err as Error).message); }

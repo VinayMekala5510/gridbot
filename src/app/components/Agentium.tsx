@@ -5,6 +5,7 @@ import type { KeyboardEvent } from "react";
 import { AGENTIUM_ACCEPT, AGENTIUM_COMPANIES, AGENTIUM_MAX_FILE, companyName, showDate, showNumber } from "@/shared/agentium";
 import type { AgentiumCompany, AgentiumInvoice, AgentiumState, AgentiumUploadResult } from "@/shared/agentium";
 import { api } from "../lib/client";
+import { confirmAction } from "./Confirm";
 
 type Notify = (kind: "ok" | "error", text: string) => void;
 interface Draft { date: string; amount: string; tokens: string; wallet: string }
@@ -113,7 +114,7 @@ export function Agentium({ notify }: { notify: Notify }) {
     // Ask first, so a stray tap does not change what is recorded as paid.
     const when = r.date ? showDate(r.date) : "(no date)";
     const amount = r.amount ? showNumber(r.amount, true) : "(no amount)";
-    if (!window.confirm(paid ? `Mark invoice on ${when} for ${amount} as Paid?` : `Mark invoice on ${when} for ${amount} back as Unpaid?`)) return;
+    if (!await confirmAction(paid ? `Mark invoice on ${when} for ${amount} as Paid?` : `Mark invoice on ${when} for ${amount} back as Unpaid?`)) return;
     const flip = (want: boolean) => setState(st => st && { ...st, invoices: st.invoices.map(i => (i.id === r.id ? { ...i, paid: want } : i)) });
     flip(paid);
     setToggling(t => new Set(t).add(r.id));
@@ -130,7 +131,7 @@ export function Agentium({ notify }: { notify: Notify }) {
 
   async function remove(r: AgentiumInvoice) {
     const what = `${showDate(r.date)} · ${showNumber(r.amount, true)}${r.sourceFile ? ` (${r.sourceFile})` : ""}`;
-    if (!window.confirm(`Delete this ${companyName(r.company)} invoice?\n${what}${r.sourceFile ? "\n\nIts saved file is deleted with it (unless other rows came from the same file), and the file can be uploaded again." : ""}`)) return;
+    if (!await confirmAction(`Delete this ${companyName(r.company)} invoice?\n${what}${r.sourceFile ? "\n\nIts saved file is deleted with it (unless other rows came from the same file), and the file can be uploaded again." : ""}`)) return;
     try {
       await api(`/api/agentium/invoices/${r.id}`, "DELETE");
       if (editing === r.id) setEditing(null);

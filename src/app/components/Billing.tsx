@@ -7,6 +7,7 @@ import {
 import type { BillDraft, BillingField, BillingFont, BillingItem, BillingPositions, BillingSetup, DrawOp } from "@/shared/billing";
 import { api } from "../lib/client";
 import { Card, Field } from "./ui";
+import { confirmAction } from "./Confirm";
 
 type Notify = (kind: "ok" | "error", text: string) => void;
 /** A spot that can be dragged in the position editor. */
@@ -273,7 +274,7 @@ export function Billing({ notify }: { notify: Notify }) {
   }
 
   async function removeLayout() {
-    if (!window.confirm("Remove this layout? The saved field positions are kept for the next layout you upload.")) return;
+    if (!await confirmAction("Remove this layout? The saved field positions are kept for the next layout you upload.")) return;
     setBusy("layout");
     try {
       setSetup(await api<BillingSetup>("/api/billing/layout", "DELETE"));
@@ -293,7 +294,7 @@ export function Billing({ notify }: { notify: Notify }) {
   }
 
   async function removeItems() {
-    if (!window.confirm("Remove the items list? Items already on this bill stay.")) return;
+    if (!await confirmAction("Remove the items list? Items already on this bill stay.")) return;
     setBusy("items");
     try { await api("/api/billing/items", "DELETE"); await load(); } catch (err) { notify("error", (err as Error).message); } finally { setBusy(null); }
   }
@@ -312,7 +313,7 @@ export function Billing({ notify }: { notify: Notify }) {
   }
 
   async function removeFont() {
-    if (!window.confirm("Remove the custom font? Bills that used it switch to Sans.")) return;
+    if (!await confirmAction("Remove the custom font? Bills that used it switch to Sans.")) return;
     setBusy("font");
     try {
       const s = await api<BillingSetup>("/api/billing/font", "DELETE");

@@ -4,6 +4,7 @@ import { EXCHANGES, exchangeInfo } from "@/shared/exchanges";
 import type { AccountView, ExchangeId } from "@/shared/types";
 import { api } from "../lib/client";
 import { Card, Field } from "./ui";
+import { confirmAction } from "./Confirm";
 
 // Networks offered for accounts, in this order.
 const ACCOUNT_NETWORKS = (["binance", "hyperliquid", "hyperliquid-testnet", "deribit", "deribit-testnet"] as ExchangeId[])
@@ -68,7 +69,7 @@ export function AccountSettings({ accounts, activeAccountId, onActiveAccount, no
   }
 
   async function remove(account: AccountView) {
-    if (!window.confirm(`Remove account "${account.name}"? Its encrypted keys are wiped from the server.`)) return;
+    if (!await confirmAction(`Remove account "${account.name}"? Its encrypted keys are wiped from the server.`)) return;
     try {
       await api(`/api/accounts/${account.id}`, "DELETE");
       if (activeAccountId === account.id) onActiveAccount(null);

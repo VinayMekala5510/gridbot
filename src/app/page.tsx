@@ -13,6 +13,7 @@ import { HeaderBrand } from "./components/Brand";
 import { BotTile, botTag } from "./components/BotTile";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { api, fmtPnl, pnlClass } from "./lib/client";
+import { ConfirmHost, confirmAction } from "./components/Confirm";
 
 type Toast = { id: number; kind: "ok" | "error"; text: string };
 type Filter = "all" | "active" | "stopped";
@@ -124,7 +125,7 @@ export default function Dashboard() {
   }
 
   async function killAll() {
-    if (!window.confirm("MASTER KILL SWITCH\n\nStop EVERY bot and cancel ALL open orders on every connected live account (including orders not placed by these bots)?")) return;
+    if (!await confirmAction("MASTER KILL SWITCH\n\nStop EVERY bot and cancel ALL open orders on every connected live account (including orders not placed by these bots)?")) return;
     setKilling(true);
     try {
       const res = await api<{ bots: number; accountCancels: { account: string; canceled: number; failed: number; error?: string }[] }>("/api/kill-all", "POST");
@@ -242,6 +243,8 @@ export default function Dashboard() {
           </>}
         </main>
       </div>
+
+      <ConfirmHost />
 
       <div className="toasts" aria-live="polite">
         {toasts.map(t => <div key={t.id} className={`toast ${t.kind}`}>{t.text}</div>)}

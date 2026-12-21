@@ -4,6 +4,7 @@ import { EXCHANGES, exchangeInfo } from "@/shared/exchanges";
 import type { AccountView, BotMode, ExchangeId, GridModel } from "@/shared/types";
 import { api, fmt } from "../lib/client";
 import { Card, Field } from "./ui";
+import { confirmAction } from "./Confirm";
 
 interface Props {
   accounts: AccountView[];
@@ -126,7 +127,7 @@ export function BotParameters({ accounts, activeAccountId, notify, onCreated }: 
   async function addBot(e: React.FormEvent) {
     e.preventDefault();
     if (liveProblem) return notify("error", liveProblem);
-    if (form.mode === "live" && !window.confirm(
+    if (form.mode === "live" && !await confirmAction(
       `Start LIVE bot "${form.name}" on ${info.label} with account "${account?.name}"? It will place real orders.`)) return;
     setBusy(true);
     try {

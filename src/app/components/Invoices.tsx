@@ -9,6 +9,7 @@ import type {
 } from "@/shared/invoices";
 import { api, timeAgo } from "../lib/client";
 import { Card, Field } from "./ui";
+import { confirmAction } from "./Confirm";
 
 type Notify = (kind: "ok" | "error", text: string) => void;
 type Generated = { batchId: string; invoices: InvoiceHistoryRow[] };
@@ -332,7 +333,7 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
   }
 
   async function remove() {
-    if (!edit?.id || !window.confirm(`Remove "${edit.name}" from the ${text.title} list? Past invoices are kept.`)) return;
+    if (!edit?.id || !await confirmAction(`Remove "${edit.name}" from the ${text.title} list? Past invoices are kept.`)) return;
     setBusy(true);
     try {
       await api(`/api/invoices/parties/${edit.id}`, "DELETE");
@@ -351,7 +352,7 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
     const keep = kind === "vendor" ? null : (parties.find(p => nameKey(p.name) === DEFAULT_COMPANY) ?? current);
     const ids = parties.filter(p => p.id !== keep?.id).map(p => p.id);
     if (!ids.length) return;
-    if (!window.confirm(`Remove ${ids.length} ${text.plural} from the ${text.title} list, with their wallet links? ${keep ? `"${keep.name}" is kept. ` : ""}Past invoices are kept.`)) return;
+    if (!await confirmAction(`Remove ${ids.length} ${text.plural} from the ${text.title} list, with their wallet links? ${keep ? `"${keep.name}" is kept. ` : ""}Past invoices are kept.`)) return;
     setBusy(true);
     try {
       const r = await api<{ removed: number; kept: number; unlinked: number }>("/api/invoices/parties/remove", "POST", { kind, ids });
@@ -384,7 +385,7 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
   }
 
   async function removeLetterhead() {
-    if (!current || !window.confirm(`Remove the letterhead of ${current.name}? Its Classic invoices go back to the default Classic header and footer. Past invoices are kept.`)) return;
+    if (!current || !await confirmAction(`Remove the letterhead of ${current.name}? Its Classic invoices go back to the default Classic header and footer. Past invoices are kept.`)) return;
     setBusy(true);
     try {
       await api(`/api/invoices/parties/${current.id}/letterhead`, "DELETE");
@@ -400,7 +401,7 @@ function PartyPicker({ kind, parties, value, onChange, reload, notify, minimal =
   /** × on the uploaded list: removes the profiles that file saved, so a new list can replace it. */
   async function removeList() {
     if (!listFile?.ids?.length) return;
-    if (!window.confirm(`Remove the ${listFile.ids.length} ${text.plural} saved from ${listFile.name}, with their wallet links? Past invoices are kept.`)) return;
+    if (!await confirmAction(`Remove the ${listFile.ids.length} ${text.plural} saved from ${listFile.name}, with their wallet links? Past invoices are kept.`)) return;
     setBusy(true);
     try {
       const r = await api<{ removed: number; kept: number; unlinked: number }>("/api/invoices/parties/remove", "POST", { kind, ids: listFile.ids });
@@ -554,7 +555,7 @@ function WalletManager({ wallets, primary, companies, companyId, reload, notify 
   }
 
   async function remove(w: InvoiceWallet) {
-    if (!window.confirm(`Remove the ${w.label} wallet ${w.address}? Past invoices are kept.`)) return;
+    if (!await confirmAction(`Remove the ${w.label} wallet ${w.address}? Past invoices are kept.`)) return;
     try {
       await api(`/api/invoices/wallets/${w.id}`, "DELETE");
       await reload();
@@ -972,10 +973,10 @@ function DescriptionsCard({ descriptions, lineDefault, reload, notify, saved }: 
     notify("ok", `Descriptions: ${r.added} added${r.existing ? `, ${r.existing} already saved` : ""}${r.warnings.length ? ` (${r.warnings.length} skipped)` : ""}.`);
   });
 
-  const removeFile = () => {
+  const removeFile = async () => {
     if (!file) return;
     const ids = file.ids ?? [];
-    if (ids.length && !window.confirm(`Remove the ${ids.length} descriptions saved from ${file.name}? Generated documents are not changed.`)) return;
+    if (ids.length && !await confirmAction(`Remove the ${ids.length} descriptions saved from ${file.name}? Generated documents are not changed.`)) return;
     void run(async () => {
       if (ids.length) await api("/api/invoices/descriptions/remove", "POST", { ids });
       await reload();
@@ -994,8 +995,8 @@ function DescriptionsCard({ descriptions, lineDefault, reload, notify, saved }: 
     notify("ok", text ? `New uploads fill lines 2+ with "${text}".` : "Lines 2+ are left for you to choose.");
   });
 
-  const clearAll = () => {
-    if (!window.confirm(`Delete all ${descriptions.length} saved descriptions? Generated documents are not changed.`)) return;
+  const clearAll = async () => {
+    if (!await confirmAction(`Delete all ${descriptions.length} saved descriptions? Generated documents are not changed.`)) return;
     void run(async () => {
       await api("/api/invoices/descriptions", "DELETE");
       await reload();
@@ -1185,10 +1186,10 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
   });
 
   /** × on the vendor list file: removes the vendors that file saved (generated vouchers are kept). */
-  const removeVendorFile = () => {
+  const removeVendorFile = async () => {
     if (!vendorFile) return;
     const ids = vendorFile.ids ?? [];
-    if (ids.length && !window.confirm(`Remove the ${ids.length} vendors saved from ${vendorFile.name}? Vouchers you already generated are kept.`)) return;
+    if (ids.length && !await confirmAction(`Remove the ${ids.length} vendors saved from ${vendorFile.name}? Vouchers you already generated are kept.`)) return;
     void run("vendors", async () => {
       if (ids.length) await api("/api/invoices/parties/remove", "POST", { kind: "vendor", ids });
       await reload();
@@ -1197,8 +1198,8 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
     });
   };
 
-  const clearVendors = () => {
-    if (!vendors.length || !window.confirm(`Delete all ${vendors.length} saved vendors? Vouchers you already generated are kept.`)) return;
+  const clearVendors = async () => {
+    if (!vendors.length || !await confirmAction(`Delete all ${vendors.length} saved vendors? Vouchers you already generated are kept.`)) return;
     void run("vendors", async () => {
       await api("/api/invoices/vendors", "DELETE");
       await reload();
@@ -1207,8 +1208,8 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
     });
   };
 
-  const removeVendor = (v: InvoiceParty) => {
-    if (!window.confirm(`Delete vendor "${v.name}"?`)) return;
+  const removeVendor = async (v: InvoiceParty) => {
+    if (!await confirmAction(`Delete vendor "${v.name}"?`)) return;
     void run("vendors", async () => {
       await api(`/api/invoices/parties/${v.id}`, "DELETE");
       await reload();
@@ -1431,7 +1432,7 @@ function ToMode({ setup, reload, notify }: { setup: InvoiceSetup; reload: () => 
             <button type="button" className="btn secondary" disabled={days.length >= 500} onClick={() => addVouchers(1)}>＋ Add row</button>
             <button type="button" className="btn secondary" disabled={days.length >= 500} onClick={() => addVouchers(5)}>＋ Add 5 rows</button>
             {days.length > 0 && (
-              <button type="button" className="btn ghost" onClick={() => { if (window.confirm("Remove every row from the table?")) { setDays([]); setPaymentsFile(null); } }}>Clear table</button>
+              <button type="button" className="btn ghost" onClick={async () => { if (await confirmAction("Remove every row from the table?")) { setDays([]); setPaymentsFile(null); } }}>Clear table</button>
             )}
             {missing > 0 && <span className="lines-note need push-right">Choose a description for {missing} line{missing === 1 ? "" : "s"} to generate</span>}
             <button type="button" className={`btn primary big${missing ? "" : " push-right"}`} disabled={busy !== "" || days.length === 0 || missing > 0} onClick={() => void generate()}>
@@ -1507,13 +1508,13 @@ function HistoryTable({ history, reload, notify }: { history: InvoiceHistoryRow[
     }
   }
 
-  const removeOne = (h: InvoiceHistoryRow) => {
-    if (!window.confirm(`Delete ${MODE_LABEL[h.mode]} ${h.number} (${h.billTo || "—"}, ${money(h.total)}) and its .docx file?\n\nThis cannot be undone. ${KEPT}`)) return;
+  const removeOne = async (h: InvoiceHistoryRow) => {
+    if (!await confirmAction(`Delete ${MODE_LABEL[h.mode]} ${h.number} (${h.billTo || "—"}, ${money(h.total)}) and its .docx file?\n\nThis cannot be undone. ${KEPT}`)) return;
     void run(async () => { await api(`/api/invoices/${h.id}`, "DELETE"); return `Deleted ${h.number}.`; });
   };
 
-  const removeAll = () => {
-    if (!window.confirm(`Delete ALL ${history.length} records from Invoice History, with their .docx files?\n\nThis cannot be undone. ${KEPT}`)) return;
+  const removeAll = async () => {
+    if (!await confirmAction(`Delete ALL ${history.length} records from Invoice History, with their .docx files?\n\nThis cannot be undone. ${KEPT}`)) return;
     void run(async () => {
       const r = await api<{ removed: number }>("/api/invoices/history", "DELETE");
       return `Invoice History cleared (${r.removed} deleted).`;
