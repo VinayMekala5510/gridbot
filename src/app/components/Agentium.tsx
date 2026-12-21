@@ -110,6 +110,10 @@ export function Agentium({ notify }: { notify: Notify }) {
   async function togglePaid(r: AgentiumInvoice) {
     if (toggling.has(r.id)) return;
     const paid = !r.paid;
+    // Ask first, so a stray tap does not change what is recorded as paid.
+    const when = r.date ? showDate(r.date) : "(no date)";
+    const amount = r.amount ? showNumber(r.amount, true) : "(no amount)";
+    if (!window.confirm(paid ? `Mark invoice on ${when} for ${amount} as Paid?` : `Mark invoice on ${when} for ${amount} back as Unpaid?`)) return;
     const flip = (want: boolean) => setState(st => st && { ...st, invoices: st.invoices.map(i => (i.id === r.id ? { ...i, paid: want } : i)) });
     flip(paid);
     setToggling(t => new Set(t).add(r.id));
